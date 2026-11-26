@@ -63,7 +63,7 @@ test("learned advisor loads the bundled mixed-system model and explicitly switch
     await expect(page.locator(".advisor-analysis")).toContainText("model-guided draws (equal weights)");
     await expect(page.locator(".advisor-analysis")).toContainText("Effective sample size:");
     await expect(page.locator(".advisor-analysis")).toContainText("Effective sample size: 200.0 / 200.");
-    await expect(page.locator(".advisor-analysis")).toContainText("Model: human-pilot-best2 v1.0.0.");
+    await expect(page.locator(".advisor-analysis")).toContainText("Model: human-pilot-best-v2 v1.0.0.");
     await expect(page.locator(".advisor-analysis")).toContainText("Research pilot:");
     await expect(page.locator(".advisor-results tbody tr")).toHaveCount(2);
     await page.locator("#advisor-samples").fill("1001");

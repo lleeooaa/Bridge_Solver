@@ -1,7 +1,9 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { BeliefCandidate, BeliefFeatures } from "./belief";
-import { encodeBeliefCandidate, encodeBeliefFeatures } from "./beliefEncoding";
+import {
+    BELIEF_RELATIONAL_TENSOR_SCHEMA, encodeBeliefCandidate, encodeBeliefFeatures,
+} from "./beliefEncoding";
 import { defaultBeliefManifestUrl, isLoopbackHostname } from "./modelPolicy";
 import { validateOnnxManifest } from "./onnxBelief";
 
@@ -40,6 +42,25 @@ describe("Python/browser belief tensor contract", () => {
         });
     });
 
+    it("encodes v2 trick-relative suit and rank relations", () => {
+        const features: BeliefFeatures = {
+            ...parity.features,
+            contract: { ...parity.features.contract, strain: "spades" },
+            played: [
+                { player: "West", card: 8 },
+                { player: "North", card: 3 },
+                { player: "East", card: 25 },
+                { player: "South", card: 9 },
+                { player: "West", card: 13 },
+                { player: "North", card: 0 },
+            ],
+        };
+        const relations = encodeBeliefFeatures(features, BELIEF_RELATIONAL_TENSOR_SCHEMA).playRelations;
+        expect(relations).toHaveLength(52);
+        expect(relations?.slice(0, 6)).toEqual([28, 31, 9, 32, 10, 26]);
+        expect(relations?.slice(6).every((value) => value === 0)).toBe(true);
+    });
+
     it("rejects missing evidence and candidates that violate ownership counts", () => {
         expect(() => encodeBeliefFeatures({ ...parity.features,
             context: { ...parity.features.context, vulnerability: "unknown" } })).toThrow(/vulnerability/);
@@ -59,6 +80,9 @@ describe("Python/browser belief tensor contract", () => {
             ...valid.assets, stepDecoder: { ...valid.assets.decoder, file: "stepDecoder.onnx" },
         } });
         expect(directSampling.assets.stepDecoder?.file).toBe("stepDecoder.onnx");
+        expect(validateOnnxManifest({
+            ...valid, tensorSchema: BELIEF_RELATIONAL_TENSOR_SCHEMA,
+        }).tensorSchema).toBe(BELIEF_RELATIONAL_TENSOR_SCHEMA);
         expect(() => validateOnnxManifest({ ...valid, tensorSchema: "other" })).toThrow(/tensor/);
         expect(() => validateOnnxManifest({ ...valid, purpose: "research", modelDistributionAllowed: false }))
             .toThrow(/distribution/);

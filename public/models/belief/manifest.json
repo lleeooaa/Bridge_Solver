@@ -1,32 +1,41 @@
 {
   "schema": "bridge-belief-model/v1",
-  "id": "human-pilot-best2",
+  "id": "human-pilot-best-v2",
   "version": "1.0.0",
   "featureSchema": "bridge-declarer-features/v1",
   "outputSchema": "bridge-hidden-deal-log-weights/v1",
   "runtime": "onnx-bridge-belief/v1",
-  "tensorSchema": "bridge-belief-tensors/v1",
+  "tensorSchema": "bridge-belief-tensors/v2",
   "hiddenSize": 256,
   "purpose": "research-pilot",
   "localOnly": false,
   "modelDistributionAllowed": true,
   "humanUniqueDeals": 299760,
-  "datasetSha256": "57e19a4f408b107aa574d7cb692cc29e83aa6859b6fadbb3683c1bd1e4d82081",
+  "datasetSha256": "f113bc0ba61246446467ba1ad0b5e872185a7abf6690760ce5e6e4c252592286",
+  "distributionApproval": {
+    "schema": "bridge-model-distribution-approval/v1",
+    "checkpoint_sha256": "116ca2124c0f1e3f870e6956c71642a90eb17bcb71a95b7308f99eaf2f59e664",
+    "dataset_sha256": "f113bc0ba61246446467ba1ad0b5e872185a7abf6690760ce5e6e4c252592286",
+    "approved_at": "2026-11-26",
+    "approved_by": "user",
+    "scope": "public-derived-model-assets",
+    "permission_evidence": "On 2026-11-26, the user confirmed explicit distribution permission for the relevant source data/model weights after being informed that the source manifest records model_distribution_allowed=false, then stated: \"i allow\". This is a user attestation; rights are not independently verified."
+  },
   "assets": {
     "encoder": {
       "file": "encoder.onnx",
-      "sha256": "b990f19bb703b7f5b99557d7e8d1d9be5b1b9e01aa2a727f10d01e69682ee241",
-      "bytes": 2510692
+      "sha256": "0329d316117743f87f5867bb54ee3d998bc39a6048638c728becbd019a997674",
+      "bytes": 2523326
     },
     "decoder": {
       "file": "decoder.onnx",
-      "sha256": "a15074954a7c07b15f118b9a3aa19757ebc69505aa207664415e5ecb4ccf8231",
-      "bytes": 900771
+      "sha256": "4739a11eb756525d04523ba96cf22734f8143347d31c1ebf9cdc477971951907",
+      "bytes": 907198
     },
     "stepDecoder": {
       "file": "stepDecoder.onnx",
-      "sha256": "fb786997f704f40886d22289cb89720e703bb57f128ead5241766686f3096611",
-      "bytes": 900278
+      "sha256": "feef48fab4cb03ad8d84b0222bda1baf8e18e4a536471fc01379a75ac28bd597",
+      "bytes": 906734
     }
   },
   "exportParity": {

@@ -21,9 +21,14 @@ Enter or leave the field to apply the new count and rerun the analysis.
 Learned-model bundles may optionally include a checksum-verified `stepDecoder.onnx`.
 When present, the advisor samples legal hidden deals directly from the model and
 uses equal weights; older bundles continue to use a uniform proposal with
-importance weights. The bundled `human-pilot-best2` model includes a matching
+importance weights. The bundled `human-pilot-best-v2` model includes a matching
 step decoder and uses direct model-guided sampling. A step decoder must come
-from the same checkpoint as the encoder and decoder.
+from the same checkpoint as the encoder and decoder and uses relational tensor
+schema v2.
+
+The browser runtime supports both the original tensor schema v1 and relational
+tensor schema v2. A v2 manifest selects the matching play-relation encoding;
+existing v1 bundles remain compatible.
 
 For a validation deal, **Start interactive hybrid play** lets you choose declarer/dummy cards while full-information DDS plays the defenders. **Undo last declarer/dummy decision** removes that choice and the DDS defensive cards that followed. **Restart play** returns to the deal's recorded opening lead. Stop hybrid play to return to manual defender-card entry.
 

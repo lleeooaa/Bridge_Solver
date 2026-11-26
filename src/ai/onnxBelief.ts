@@ -5,8 +5,10 @@ import {
     type BeliefModel, type BeliefModelManifest,
 } from "./belief";
 import {
-    BELIEF_AUCTION_SIZE, BELIEF_HIDDEN_SIZE, BELIEF_PLAY_SIZE, BELIEF_STATE_SIZE, BELIEF_TENSOR_SCHEMA,
+    BELIEF_AUCTION_SIZE, BELIEF_HIDDEN_SIZE, BELIEF_PLAY_SIZE, BELIEF_RELATIONAL_TENSOR_SCHEMA,
+    BELIEF_STATE_SIZE, BELIEF_TENSOR_SCHEMA,
     encodeBeliefCandidate, encodeBeliefFeatures,
+    type BeliefTensorSchema,
 } from "./beliefEncoding";
 import { sampleBeliefCandidates, type BeliefStepDecoder } from "./beliefSampler";
 import { isLoopbackHostname } from "./modelPolicy";
@@ -14,7 +16,7 @@ import { isLoopbackHostname } from "./modelPolicy";
 interface ModelAsset { readonly file: string; readonly sha256: string; readonly bytes: number }
 export interface OnnxBeliefManifest extends BeliefModelManifest {
     readonly runtime: "onnx-bridge-belief/v1";
-    readonly tensorSchema: typeof BELIEF_TENSOR_SCHEMA;
+    readonly tensorSchema: BeliefTensorSchema;
     readonly hiddenSize: number;
     readonly purpose: "research" | "research-pilot" | "test-fixture";
     readonly localOnly: boolean;
@@ -37,9 +39,13 @@ export const validateOnnxManifest = (
     value: unknown, options: { readonly allowLocalOnly?: boolean } = {},
 ): OnnxBeliefManifest => {
     const base = validateBeliefModelManifest(value);
-    if (!record(value) || value.runtime !== "onnx-bridge-belief/v1" || value.tensorSchema !== BELIEF_TENSOR_SCHEMA ||
+    if (!record(value) || value.runtime !== "onnx-bridge-belief/v1" ||
         typeof value.hiddenSize !== "number" || !Number.isInteger(value.hiddenSize) ||
         value.hiddenSize < 8 || value.hiddenSize > 1024 || !record(value.assets)) {
+        throw new Error("Unsupported ONNX belief runtime/tensor manifest.");
+    }
+    const tensorSchema = value.tensorSchema;
+    if (tensorSchema !== BELIEF_TENSOR_SCHEMA && tensorSchema !== BELIEF_RELATIONAL_TENSOR_SCHEMA) {
         throw new Error("Unsupported ONNX belief runtime/tensor manifest.");
     }
     if ((value.localOnly !== undefined && typeof value.localOnly !== "boolean") ||
@@ -68,7 +74,7 @@ export const validateOnnxManifest = (
         return { file: input.file, sha256: input.sha256, bytes: input.bytes };
     };
     return {
-        ...base, runtime: "onnx-bridge-belief/v1", tensorSchema: BELIEF_TENSOR_SCHEMA,
+        ...base, runtime: "onnx-bridge-belief/v1", tensorSchema,
         hiddenSize: value.hiddenSize, purpose, localOnly, modelDistributionAllowed,
         assets: {
             encoder: asset(value.assets.encoder, "encoder"),
@@ -146,11 +152,15 @@ export const loadOnnxBelief = async (
     ): Promise<Float32Array> => {
         checkAbort(requestSignal);
         if (closed) throw new Error("Belief model is closed.");
-        const outputs = await encoder.run({
+        const inputs: Record<string, ort.Tensor> = {
             state: floats(encoded.state, [1, BELIEF_STATE_SIZE]),
             auction: integers(encoded.auction, [1, BELIEF_AUCTION_SIZE]),
             play: integers(encoded.play, [1, BELIEF_PLAY_SIZE]),
-        });
+        };
+        if (encoded.playRelations !== undefined) {
+            inputs.playRelations = integers(encoded.playRelations, [1, BELIEF_PLAY_SIZE]);
+        }
+        const outputs = await encoder.run(inputs);
         checkAbort(requestSignal);
         const context = outputs.context;
         if (context === undefined || context.type !== "float32" || context.size !== manifest.hiddenSize) {
@@ -204,7 +214,7 @@ export const loadOnnxBelief = async (
             checkAbort(requestSignal);
             if (closed) throw new Error("Belief model is closed.");
             if (candidates.length < 1 || candidates.length > 1000) throw new Error("Score between 1 and 1000 candidates.");
-            const encoded = encodeBeliefFeatures(features);
+            const encoded = encodeBeliefFeatures(features, manifest.tensorSchema);
             const context = await encodeContext(encoded, requestSignal);
             const rows = candidates.map((candidate) => encodeBeliefCandidate(features, candidate));
             const count = rows.length;
@@ -242,7 +252,7 @@ export const loadOnnxBelief = async (
             sampleDeals: async (features, count, random, requestSignal) => {
                 checkAbort(requestSignal);
                 if (closed) throw new Error("Belief model is closed.");
-                const encoded = encodeBeliefFeatures(features);
+                const encoded = encodeBeliefFeatures(features, manifest.tensorSchema);
                 const context = await encodeContext(encoded, requestSignal);
                 return sampleBeliefCandidates(features, count, context, manifest.hiddenSize,
                     stepDecoder, random, requestSignal);

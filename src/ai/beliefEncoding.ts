@@ -3,19 +3,68 @@ import { VULNERABILITIES } from "./context";
 import type { BeliefCandidate, BeliefFeatures } from "./belief";
 
 export const BELIEF_TENSOR_SCHEMA = "bridge-belief-tensors/v1";
+export const BELIEF_RELATIONAL_TENSOR_SCHEMA = "bridge-belief-tensors/v2";
+export type BeliefTensorSchema = typeof BELIEF_TENSOR_SCHEMA | typeof BELIEF_RELATIONAL_TENSOR_SCHEMA;
 export const BELIEF_STATE_SIZE = 201;
 export const BELIEF_AUCTION_SIZE = 319;
 export const BELIEF_PLAY_SIZE = 52;
 export const BELIEF_HIDDEN_SIZE = 26;
+const PLAY_RELATION_CODES = 9;
 const actions = ["P", "X", "XX", ...[1, 2, 3, 4, 5, 6, 7].flatMap((level) =>
     ["C", "D", "H", "S", "NT"].map((strain) => `${level}${strain}`))];
 
-export const encodeBeliefFeatures = (features: BeliefFeatures): {
-    state: number[]; auction: number[]; play: number[]; cards: number[];
+const encodePlayRelations = (features: BeliefFeatures): number[] => {
+    const trumpSuit = features.contract.strain === "no-trump" ? undefined : SUITS.indexOf(features.contract.strain);
+    const relations = features.played.map((play, index) => {
+        const suit = Math.floor(play.card / 13);
+        const rank = play.card % 13;
+        const trickPosition = index % 4;
+        const trickStart = index - trickPosition;
+        const lead = features.played[trickStart];
+        if (lead === undefined) throw new Error("Relational play encoding is missing a trick lead.");
+        const leadSuit = Math.floor(lead.card / 13);
+        const isLeadSuit = suit === leadSuit;
+        const isTrump = trumpSuit !== undefined && suit === trumpSuit;
+        const suitRole = isLeadSuit && isTrump ? 3 : isLeadSuit ? 1 : isTrump ? 2 : 0;
+        let rankRelation = 0;
+        if (trickPosition > 0) {
+            const strength = (candidate: number): number => {
+                const candidateSuit = Math.floor(candidate / 13);
+                const candidateRank = candidate % 13;
+                const suitStrength = candidateSuit === trumpSuit ? 2 : candidateSuit === leadSuit ? 1 : 0;
+                return suitStrength * 13 + candidateRank;
+            };
+            const previous = features.played.slice(trickStart, index);
+            const winner = previous.reduce((best, candidate) =>
+                strength(candidate.card) > strength(best.card) ? candidate : best);
+            const winnerSuit = Math.floor(winner.card / 13);
+            if (suit === winnerSuit) {
+                const difference = rank - winner.card % 13;
+                if (difference === 0) throw new Error("Relational play encoding found duplicate cards.");
+                const gap = Math.abs(difference) === 1 ? 1 : Math.abs(difference) <= 3 ? 2 : 3;
+                rankRelation = difference < 0 ? gap : gap + 3;
+            } else if (isTrump && winnerSuit !== trumpSuit) {
+                rankRelation = 7;
+            } else {
+                rankRelation = 8;
+            }
+        }
+        return 1 + suitRole * PLAY_RELATION_CODES + rankRelation;
+    });
+    return [...relations, ...Array<number>(BELIEF_PLAY_SIZE - relations.length).fill(0)];
+};
+
+export const encodeBeliefFeatures = (
+    features: BeliefFeatures, tensorSchema: BeliefTensorSchema = BELIEF_TENSOR_SCHEMA,
+): {
+    state: number[]; auction: number[]; play: number[]; cards: number[]; playRelations?: number[];
 } => {
     const { context } = features;
     if (context.auction.length === 0 || context.dealer === null || context.vulnerability === "unknown") {
         throw new Error("Learned beliefs require a complete auction, dealer and known vulnerability.");
+    }
+    if (tensorSchema !== BELIEF_TENSOR_SCHEMA && tensorSchema !== BELIEF_RELATIONAL_TENSOR_SCHEMA) {
+        throw new Error("Unsupported belief tensor schema.");
     }
     if (context.auction.length > BELIEF_AUCTION_SIZE || features.played.length > BELIEF_PLAY_SIZE ||
         features.unseenCards.length > BELIEF_HIDDEN_SIZE) throw new Error("Belief sequence exceeds its legal maximum.");
@@ -48,6 +97,7 @@ export const encodeBeliefFeatures = (features: BeliefFeatures): {
         state, auction: [...auction, ...Array<number>(BELIEF_AUCTION_SIZE - auction.length).fill(0)],
         play: [...play, ...Array<number>(BELIEF_PLAY_SIZE - play.length).fill(0)],
         cards: [...features.unseenCards, ...Array<number>(BELIEF_HIDDEN_SIZE - features.unseenCards.length).fill(52)],
+        ...(tensorSchema === BELIEF_RELATIONAL_TENSOR_SCHEMA ? { playRelations: encodePlayRelations(features) } : {}),
     };
 };
 
