@@ -55,6 +55,22 @@
       "verificationMethod": "exit-code",
       "expected": "0",
       "timeoutSeconds": 360
+    },
+    {
+      "name": "learned-mode-single-sample",
+      "kind": "process",
+      "command": "pnpm",
+      "args": [
+        "exec",
+        "playwright",
+        "test",
+        "e2e/belief.spec.ts",
+        "--grep",
+        "learned advisor loads"
+      ],
+      "verificationMethod": "exit-code",
+      "expected": "0",
+      "timeoutSeconds": 360
     }
   ]
 }

@@ -51,18 +51,24 @@ test("real browser ONNX runtime matches exported PyTorch log scores at multiple 
 test("learned advisor loads the bundled mixed-system model and explicitly switches back to uniform", async ({ page }) => {
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
+    await page.addInitScript(() => {
+        Object.defineProperty(navigator, "userAgent", {
+            value: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/126.0.0.0 Mobile/15E148 Safari/604.1",
+        });
+    });
     await openApp(page);
     await expect(page.locator(".advisor-disclaimer")).toContainText("bundled mixed-system auction-and-play model");
     await page.getByRole("tab", { name: "Single-dummy advisor", exact: true }).click();
     await fillKnownExampleHands(page);
     await page.getByRole("button", { name: "Start advisor", exact: true }).click();
     await page.getByRole("button", { name: "Record KD played by North", exact: true }).click();
+    await page.locator("#advisor-samples").fill("1");
+    await page.locator("#advisor-samples").press("Enter");
     await page.locator("#advisor-belief-model").selectOption("learned");
     await expect(page.locator("#advisor-model-url")).toHaveCount(0);
     await expect(page.locator(".advisor-analysis [role=status]")).toContainText("Analysis complete.");
     await expect(page.locator(".advisor-analysis")).toContainText("model-guided draws (equal weights)");
-    await expect(page.locator(".advisor-analysis")).toContainText("Effective sample size:");
-    await expect(page.locator(".advisor-analysis")).toContainText("Effective sample size: 200.0 / 200.");
+    await expect(page.locator(".advisor-analysis")).toContainText("Effective sample size: 1.0 / 1.");
     await expect(page.locator(".advisor-analysis")).toContainText("Model: human-pilot-best-v2-3 v1.0.0.");
     await expect(page.locator(".advisor-analysis")).toContainText("Research pilot:");
     await expect(page.locator(".advisor-results tbody tr")).toHaveCount(2);

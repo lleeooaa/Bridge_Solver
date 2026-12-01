@@ -1,7 +1,7 @@
 {
-  "planHash": "aa75d33a5364c43869105a5f80fc7fe7a4b6c003e2945a094324afd6561c0a0f",
+  "planHash": "4cef7012c0d7724a61a9799e2a773aa3208aadb886b2c6879d2f985e5a5b977f",
   "phase": "standalone",
-  "recordedAtUtc": "2026-12-01T02:19:50.3259007Z",
+  "recordedAtUtc": "2026-12-01T04:08:21.7760749Z",
   "retryCount": 0,
   "resetBaseline": false,
   "complete": true,
@@ -20,7 +20,7 @@
         "skippedReason": null,
         "exitCode": 0,
         "outputSample": "\r\n\u003E bridge-solver-ui@0.1.0 typecheck D:\\python\\AI_Vibe_projects\\Bridge_Solver_GitHub_Pages\r\n\u003E tsc --noEmit\r\n\r\n",
-        "durationMs": 6682
+        "durationMs": 4767
       },
       {
         "name": "tests-pass",
@@ -31,13 +31,13 @@
         "skipped": false,
         "skippedReason": null,
         "exitCode": 0,
-        "outputSample": "\r\n\u003E bridge-solver-ui@0.1.0 test D:\\python\\AI_Vibe_projects\\Bridge_Solver_GitHub_Pages\r\n\u003E vitest run src\r\n\r\n\r\n RUN  v5.0.5 D:/python/AI_Vibe_projects/Bridge_Solver_GitHub_Pages\r\n\r\n\r\n Test Files  16 passed (16)\r\n      Tests  232 passed (232)\r\n   Start at  10:18:16\r\n   Duration  71.90s (tests 96%, import 2%, transform 1%, worker 1%)\r\n\r\n",
-        "durationMs": 74110,
+        "outputSample": "\r\n\u003E bridge-solver-ui@0.1.0 test D:\\python\\AI_Vibe_projects\\Bridge_Solver_GitHub_Pages\r\n\u003E vitest run src\r\n\r\n\r\n RUN  v5.0.5 D:/python/AI_Vibe_projects/Bridge_Solver_GitHub_Pages\r\n\r\n\r\n Test Files  16 passed (16)\r\n      Tests  233 passed (233)\r\n   Start at  12:06:57\r\n   Duration  41.56s (tests 94%, import 3%, worker 1%, transform 1%)\r\n\r\n",
+        "durationMs": 43174,
         "testResults": {
           "testFramework": "vitest",
           "runnerDetectedFrom": "package_json",
-          "testsTotal": 232,
-          "testsPassed": 232,
+          "testsTotal": 233,
+          "testsPassed": 233,
           "testsFailed": 0,
           "testsSkipped": 0,
           "parseFailed": false
@@ -52,8 +52,8 @@
         "skipped": false,
         "skippedReason": null,
         "exitCode": 0,
-        "outputSample": "\r\n\u003E bridge-solver-ui@0.1.0 build D:\\python\\AI_Vibe_projects\\Bridge_Solver_GitHub_Pages\r\n\u003E pnpm verify:dds \u0026\u0026 pnpm verify:model-distribution \u0026\u0026 node scripts/stage-belief-runtime.mjs \u0026\u0026 rsbuild build\r\n\r\n\r\n\u003E bridge-solver-ui@0.1.0 verify:dds D:\\python\\AI_Vibe_projects\\Bridge_Solver_GitHub_Pages\r\n\u003E node scripts/verify-dds.mjs\r\n\r\nVerified DDS desktop and 64 MiB mobile runtimes at upstream revision c1dd5e03504f072d74a2c557cd15e43d7573fde6.\r\n\r\n\u003E bridge-solver-ui@0.1.0 verify:model-distribution D:\\python\\AI_Vibe_projects\\Bridge_Solver_GitHub_Pages\r\n\u003E node scripts/verify-model-distribution.mjs\r\n\r\nPublic model distribution checks passed.\r\nRsbuild v2.2.14\r\n\r\ninfo    build started...\r\nready   built in 0.42s\r\n\r\nFile (web)                                       Size       Gzip   \r\ndist\\index.html                                  0.95 kB    0.48 kB\r\ndist\\static\\js\\async\\ma.b62bb495ff.js            7.9 kB     3.2 kB\r\ndist\\static\\js\\async\\u.84da79296c.js             8.3 kB     3.2 kB\r\ndist\\static\\js\\async\\3.7ac46ef121.js             25.4 kB    9.3 kB\r\ndist\\static\\css\\index.dd6a6abe53.css             29.6 kB    6.9 kB\r\ndist\\static\\js\\async\\m.4672a3dc0a.js             47.8 kB    15.3 kB\r\ndist\\static\\assets\\ort.wasm.min.0d85fb22ee.mjs   48.3 kB    15.3 kB\r\ndist\\static\\js\\index.bede91c459.js               112.1 kB   31.3 kB\r\ndist\\static\\js\\lib-react.78a7a00a49.js           218.2 kB   68.7 kB\r\n\r\n                                        Total:   498.6 kB   153.7 kB\r\n\r\n",
-        "durationMs": 4400
+        "outputSample": "\r\n\u003E bridge-solver-ui@0.1.0 build D:\\python\\AI_Vibe_projects\\Bridge_Solver_GitHub_Pages\r\n\u003E pnpm verify:dds \u0026\u0026 pnpm verify:model-distribution \u0026\u0026 node scripts/stage-belief-runtime.mjs \u0026\u0026 rsbuild build\r\n\r\n\r\n\u003E bridge-solver-ui@0.1.0 verify:dds D:\\python\\AI_Vibe_projects\\Bridge_Solver_GitHub_Pages\r\n\u003E node scripts/verify-dds.mjs\r\n\r\nVerified DDS desktop and mobile runtimes (64 MiB initial, 512 MiB maximum) at upstream revision c1dd5e03504f072d74a2c557cd15e43d7573fde6.\r\n\r\n\u003E bridge-solver-ui@0.1.0 verify:model-distribution D:\\python\\AI_Vibe_projects\\Bridge_Solver_GitHub_Pages\r\n\u003E node scripts/verify-model-distribution.mjs\r\n\r\nPublic model distribution checks passed.\r\nRsbuild v2.2.14\r\n\r\ninfo    build started...\r\nready   built in 0.28s\r\n\r\nFile (web)                                       Size       Gzip   \r\ndist\\index.html                                  0.95 kB    0.48 kB\r\ndist\\static\\js\\async\\ma.b62bb495ff.js            7.9 kB     3.2 kB\r\ndist\\static\\js\\async\\u.84da79296c.js             8.3 kB     3.2 kB\r\ndist\\static\\js\\async\\3.7ac46ef121.js             25.4 kB    9.3 kB\r\ndist\\static\\css\\index.dd6a6abe53.css             29.6 kB    6.9 kB\r\ndist\\static\\js\\async\\m.4672a3dc0a.js             47.8 kB    15.3 kB\r\ndist\\static\\assets\\ort.wasm.min.0d85fb22ee.mjs   48.3 kB    15.3 kB\r\ndist\\static\\js\\index.bede91c459.js               112.1 kB   31.3 kB\r\ndist\\static\\js\\lib-react.78a7a00a49.js           218.2 kB   68.7 kB\r\n\r\n                                        Total:   498.6 kB   153.7 kB\r\n\r\n",
+        "durationMs": 4179
       },
       {
         "name": "home-page-served",
@@ -64,8 +64,8 @@
         "skipped": false,
         "skippedReason": null,
         "exitCode": null,
-        "outputSample": "HTTP 200\n\u003C!doctype html\u003E\r\n\u003Chtml lang=\u0022en\u0022\u003E\r\n    \u003Chead\u003E\r\n        \u003Cmeta charset=\u0022UTF-8\u0022 /\u003E\r\n        \u003Cmeta name=\u0022viewport\u0022 content=\u0022width=device-width, initial-scale=1.0\u0022 /\u003E\r\n        \u003Cmeta\r\n            name=\u0022description\u0022\r\n            content=\u0022Analyze bridge deals with library DDS or explore single-dummy advice from two visible hands.\u0022\r\n        /\u003E\r\n        \u003Cmeta name=\u0022theme-color\u0022 content=\u0022#f4f6f4\u0022 /\u003E\r\n        \u003Ctitle\u003EBridge Solver | Deal Builder\u003C/title\u003E\r\n        \u003Cscript\u003E\r\n            window.coi = {\r\n                doReload: () =\u003E navigator.serviceWorker.ready.then(() =\u003E window.location.reload()),\r\n            };\r\n        \u003C/script\u003E\r\n        \u003Cscript src=\u0022./coi-serviceworker.js\u0022\u003E\u003C/script\u003E\r\n    \u003Cscript defer src=\u0022/static/js/lib-react.js\u0022\u003E\u003C/script\u003E\u003Cscript defer src=\u0022/static/js/vendors-node_modules_pnpm_rsbuild_core_2_2_14_node_modules_rsbuild_core_dist_client_overlay_js.js\u0022\u003E\u003C/script\u003E\u003Cscript defer src=\u0022/static/js/src_dds_browser_ts-data_text_javascript_import_20_7B_20init_20_7D_20from_20_D_3A_2Fpython_2FA-9b4686.js\u0022\u003E\u003C/script\u003E\u003Cscript defer src=\u0022/static/js/src_ai_belief_ts.js\u0022\u003E\u003C/script\u003E\u003Cscript defer src=\u0022/static/js/index.js\u0022\u003E\u003C/script\u003E\u003Clink href=\u0022/static/css/index.css\u0022 rel=\u0022stylesheet\u0022\u003E\u003C/head\u003E\r\n    \u003Cbody\u003E\r\n        \u003Cdiv id=\u0022root\u0022\u003E\u003C/div\u003E\r\n    \u003C/body\u003E\r\n\u003C/html\u003E\r\n\n--- server output ---\n\r\n\u003E bridge-solver-ui@0.1.0 dev D:\\python\\AI_Vibe_projects\\Bridge_Solver_GitHub_Pages\r\n\u003E rsbuild dev --port 3002 --strict-port\r\n\r\nRsbuild v2.2.14\r\n\r\n  \u279C  Local:    http://localhost:3002/\r\n  \u279C  Network:  use --host to expose\r\n\r\nstart   build started...\r\nready   built in 0.12s\r\n",
-        "durationMs": 1876
+        "outputSample": "HTTP 200\n\u003C!doctype html\u003E\r\n\u003Chtml lang=\u0022en\u0022\u003E\r\n    \u003Chead\u003E\r\n        \u003Cmeta charset=\u0022UTF-8\u0022 /\u003E\r\n        \u003Cmeta name=\u0022viewport\u0022 content=\u0022width=device-width, initial-scale=1.0\u0022 /\u003E\r\n        \u003Cmeta\r\n            name=\u0022description\u0022\r\n            content=\u0022Analyze bridge deals with library DDS or explore single-dummy advice from two visible hands.\u0022\r\n        /\u003E\r\n        \u003Cmeta name=\u0022theme-color\u0022 content=\u0022#f4f6f4\u0022 /\u003E\r\n        \u003Ctitle\u003EBridge Solver | Deal Builder\u003C/title\u003E\r\n        \u003Cscript\u003E\r\n            window.coi = {\r\n                doReload: () =\u003E navigator.serviceWorker.ready.then(() =\u003E window.location.reload()),\r\n            };\r\n        \u003C/script\u003E\r\n        \u003Cscript src=\u0022./coi-serviceworker.js\u0022\u003E\u003C/script\u003E\r\n    \u003Cscript defer src=\u0022/static/js/lib-react.js\u0022\u003E\u003C/script\u003E\u003Cscript defer src=\u0022/static/js/vendors-node_modules_pnpm_rsbuild_core_2_2_14_node_modules_rsbuild_core_dist_client_overlay_js.js\u0022\u003E\u003C/script\u003E\u003Cscript defer src=\u0022/static/js/src_dds_browser_ts-data_text_javascript_import_20_7B_20init_20_7D_20from_20_D_3A_2Fpython_2FA-9b4686.js\u0022\u003E\u003C/script\u003E\u003Cscript defer src=\u0022/static/js/src_ai_belief_ts.js\u0022\u003E\u003C/script\u003E\u003Cscript defer src=\u0022/static/js/index.js\u0022\u003E\u003C/script\u003E\u003Clink href=\u0022/static/css/index.css\u0022 rel=\u0022stylesheet\u0022\u003E\u003C/head\u003E\r\n    \u003Cbody\u003E\r\n        \u003Cdiv id=\u0022root\u0022\u003E\u003C/div\u003E\r\n    \u003C/body\u003E\r\n\u003C/html\u003E\r\n",
+        "durationMs": 51
       },
       {
         "name": "dds-comparison-e2e",
@@ -76,8 +76,20 @@
         "skipped": false,
         "skippedReason": null,
         "exitCode": 0,
-        "outputSample": "\r\nRunning 1 test using 1 worker\r\n\r\n  ok 1 e2e\\advisor.spec.ts:160:1 \u203A automatically updates perfect-information DDS suggestions while enabled (4.1s)\r\n\r\n  1 passed (12.8s)\r\n",
-        "durationMs": 14806
+        "outputSample": "\r\nRunning 1 test using 1 worker\r\n\r\n  ok 1 e2e\\advisor.spec.ts:160:1 \u203A automatically updates perfect-information DDS suggestions while enabled (4.2s)\r\n\r\n  1 passed (11.8s)\r\n",
+        "durationMs": 13705
+      },
+      {
+        "name": "learned-mode-single-sample",
+        "kind": "process",
+        "verificationMethod": "exit-code",
+        "passed": true,
+        "timedOut": false,
+        "skipped": false,
+        "skippedReason": null,
+        "exitCode": 0,
+        "outputSample": "\r\nRunning 1 test using 1 worker\r\n\r\n  ok 1 e2e\\belief.spec.ts:51:1 \u203A learned advisor loads the bundled mixed-system model and explicitly switches back to uniform (15.3s)\r\n\r\n  1 passed (22.8s)\r\n",
+        "durationMs": 24663
       }
     ],
     "executions": [
@@ -138,6 +150,22 @@
           "e2e/advisor.spec.ts",
           "--grep",
           "automatically updates perfect-information DDS suggestions while enabled"
+        ],
+        "cwd": "D:\\python\\AI_Vibe_projects\\Bridge_Solver_GitHub_Pages",
+        "env": {},
+        "prependPath": [],
+        "platform": "win32"
+      },
+      {
+        "source": "learned-mode-single-sample",
+        "resolvedExecutable": "C:\\Users\\69012\\AppData\\Roaming\\npm\\pnpm.CMD",
+        "args": [
+          "exec",
+          "playwright",
+          "test",
+          "e2e/belief.spec.ts",
+          "--grep",
+          "learned advisor loads"
         ],
         "cwd": "D:\\python\\AI_Vibe_projects\\Bridge_Solver_GitHub_Pages",
         "env": {},
