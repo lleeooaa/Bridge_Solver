@@ -4,9 +4,10 @@ import { readFileSync } from "node:fs";
 const hash = (path) => createHash("sha256").update(readFileSync(path)).digest("hex");
 const verifyFiles = (manifestUrl, files) => {
     for (const [name, expected] of Object.entries(files)) {
-        const actual = hash(new URL(name, manifestUrl));
+        const assetUrl = new URL(name, manifestUrl);
+        const actual = hash(assetUrl);
         if (actual !== expected) {
-            throw new Error(`DDS asset checksum mismatch: ${name}. Restore the pinned asset or deliberately update its provenance.`);
+            throw new Error(`DDS asset checksum mismatch: ${name} (expected ${expected}, actual ${actual}). Restore the pinned asset or deliberately update its provenance.`);
         }
     }
 };

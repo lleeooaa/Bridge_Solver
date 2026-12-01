@@ -1,2 +1,6 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# These checksum-pinned DDS distribution assets must retain their exact bytes.
+public/dds/** -text
+public/coi-serviceworker.js -text
