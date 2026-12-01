@@ -1,6 +1,6 @@
 {
   "schema": "bridge-belief-model/v1",
-  "id": "human-pilot-best-v2",
+  "id": "human-pilot-best-v2-3",
   "version": "1.0.0",
   "featureSchema": "bridge-declarer-features/v1",
   "outputSchema": "bridge-hidden-deal-log-weights/v1",
@@ -14,35 +14,35 @@
   "datasetSha256": "f113bc0ba61246446467ba1ad0b5e872185a7abf6690760ce5e6e4c252592286",
   "distributionApproval": {
     "schema": "bridge-model-distribution-approval/v1",
-    "checkpoint_sha256": "116ca2124c0f1e3f870e6956c71642a90eb17bcb71a95b7308f99eaf2f59e664",
+    "checkpoint_sha256": "e64bfc68728e498173a5ef660b7fb87478059754db1068ce3cda984c03376191",
     "dataset_sha256": "f113bc0ba61246446467ba1ad0b5e872185a7abf6690760ce5e6e4c252592286",
-    "approved_at": "2026-11-26",
+    "approved_at": "2026-12-01",
     "approved_by": "user",
     "scope": "public-derived-model-assets",
-    "permission_evidence": "On 2026-11-26, the user confirmed explicit distribution permission for the relevant source data/model weights after being informed that the source manifest records model_distribution_allowed=false, then stated: \"i allow\". This is a user attestation; rights are not independently verified."
+    "permission_evidence": "On 2026-12-01, the user requested testing and deployment of best_v2 (3) to the GitHub Pages project. This is recorded as approval to publicly distribute the derived model assets. User attestation only; source rights and terms are not independently verified."
   },
   "assets": {
     "encoder": {
       "file": "encoder.onnx",
-      "sha256": "0329d316117743f87f5867bb54ee3d998bc39a6048638c728becbd019a997674",
+      "sha256": "addc736e44192c87640bd3a4d5c393f05439c092f4fcb04a89479ab502281d22",
       "bytes": 2523326
     },
     "decoder": {
       "file": "decoder.onnx",
-      "sha256": "4739a11eb756525d04523ba96cf22734f8143347d31c1ebf9cdc477971951907",
+      "sha256": "6484990038e4d421e582f91ea9f8a20efa51314402124a430a334c5d58629ff7",
       "bytes": 907198
     },
     "stepDecoder": {
       "file": "stepDecoder.onnx",
-      "sha256": "feef48fab4cb03ad8d84b0222bda1baf8e18e4a536471fc01379a75ac28bd597",
+      "sha256": "07e0868172464cd2aa2a03088b8b7f8de09be2926cb2303407cb35e37c1c8b63",
       "bytes": 906734
     }
   },
   "exportParity": {
     "absoluteTolerance": 0.0001,
     "relativeTolerance": 0.0001,
-    "maximumAbsoluteError": 3.814697265625e-06,
-    "maximumStepAbsoluteError": 1.430511474609375e-06
+    "maximumAbsoluteError": 1.1444091796875e-05,
+    "maximumStepAbsoluteError": 1.6689300537109375e-06
   },
   "limitations": [
     "Free-text convention notes are stored but not encoded by this model.",
