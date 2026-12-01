@@ -56,6 +56,15 @@ describe("browser DDS runtime selection", () => {
         );
     });
 
+    it("uses the low-memory runtime for Chrome on iPhone", () => {
+        expectRuntimeUrl(
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/131.0.6778.0 Mobile/15E148 Safari/604.1",
+            "iPhone",
+            5,
+            "dds/mobile/runtime-worker.js",
+        );
+    });
+
     it("recognizes iPadOS when it presents a desktop user agent", () => {
         expectRuntimeUrl(
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15) AppleWebKit/605.1.15 Version/17.0 Safari/605.1.15",

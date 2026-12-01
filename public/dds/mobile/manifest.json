@@ -6,11 +6,12 @@
     "buildOptions":  {
                          "allowMemoryGrowth":  true,
                          "initialMemoryBytes":  67108864,
+                         "maximumMemoryBytes":  536870912,
                          "stackBytes":  8388608,
                          "pthreadPoolSize":  2
                      },
     "files":  {
-                  "dds_web_wasm.js":  "c8024c554f3e69f19d8cae510b50d96eb5a4f993a60a0f82018defea6c0f6d6d",
+                  "dds_web_wasm.js":  "a48ef0cfaa0ed3a66d418788dc5e414467229ef8d818e81f47a6c702fcb3cf58",
                   "dds_web_wasm.wasm":  "b64cb4eab2fed8baf9a8dedf6f78b459620fe83ba0d38ae8725e920735d1ab8f"
               }
 }

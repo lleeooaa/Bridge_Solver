@@ -40,6 +40,17 @@ try {
         }
         $buildConfig = $buildConfig.Replace($change.From, $change.To)
     }
+    if ([regex]::Matches($buildConfig, "-sMAXIMUM_MEMORY=").Count -ne 0) {
+        throw "The pinned DDS build config already sets MAXIMUM_MEMORY; update the mobile profile patch deliberately."
+    }
+    $poolOption = '    "-sPTHREAD_POOL_SIZE=2",'
+    if ([regex]::Matches($buildConfig, [regex]::Escape($poolOption)).Count -ne 1) {
+        throw "Expected one mobile pthread pool option in the pinned DDS build config."
+    }
+    $buildConfig = $buildConfig.Replace(
+        $poolOption,
+        $poolOption + [Environment]::NewLine + '    "-sMAXIMUM_MEMORY=536870912",'
+    )
     [System.IO.File]::WriteAllText(
         $buildConfigPath,
         $buildConfig,
@@ -117,6 +128,7 @@ try {
         buildOptions = [ordered]@{
             allowMemoryGrowth = $true
             initialMemoryBytes = 67108864
+            maximumMemoryBytes = 536870912
             stackBytes = 8388608
             pthreadPoolSize = 2
         }

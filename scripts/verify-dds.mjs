@@ -93,6 +93,7 @@ if (mobileManifest.schema !== "bridge-dds-mobile-runtime/v1"
 const expectedBuildOptions = {
     allowMemoryGrowth: true,
     initialMemoryBytes: 67108864,
+    maximumMemoryBytes: 536870912,
     stackBytes: 8388608,
     pthreadPoolSize: 2,
 };
@@ -112,14 +113,20 @@ if (mobileManifest.buildOptions.allowMemoryGrowth
     && (memoryLimits.maximumPages === null || memoryLimits.maximumPages <= memoryLimits.minimumPages)) {
     throw new Error("DDS mobile WASM does not declare a growable linear memory.");
 }
+const maximumMemoryPages = mobileManifest.buildOptions.maximumMemoryBytes / 65536;
+if (!Number.isInteger(maximumMemoryPages) || memoryLimits.maximumPages < maximumMemoryPages) {
+    throw new Error(`DDS mobile WASM maximum memory is ${memoryLimits.maximumPages * 65536} bytes, below its configured runtime cap of ${mobileManifest.buildOptions.maximumMemoryBytes}.`);
+}
 const loader = readFileSync(new URL("dds_web_wasm.js", mobileManifestUrl), "utf8");
 if (!new RegExp(`\\bINITIAL_MEMORY\\s*=\\s*${mobileManifest.buildOptions.initialMemoryBytes}\\b`).test(loader)
+    || !new RegExp(`"maximum"\\s*:\\s*${maximumMemoryPages}\\b`).test(loader)
+    || !new RegExp(`var getHeapMax = \\(\\) =>[\\s\\S]*?\\n${mobileManifest.buildOptions.maximumMemoryBytes};`).test(loader)
     || !new RegExp(`\\bpthreadPoolSize\\s*=\\s*${mobileManifest.buildOptions.pthreadPoolSize}\\b`).test(loader)) {
-    throw new Error("DDS mobile JavaScript loader does not match the memory and worker settings in its manifest.");
+    throw new Error("DDS mobile JavaScript loader does not enforce the memory and worker settings in its manifest.");
 }
 if (readFileSync(new URL("runtime-worker.js", mobileManifestUrl), "utf8")
     !== readFileSync(new URL("runtime-worker.js", manifestUrl), "utf8")) {
     throw new Error("DDS mobile worker wrapper does not match the pinned desktop wrapper.");
 }
 
-console.log(`Verified DDS desktop and 64 MiB mobile runtimes at upstream revision ${manifest.revision}.`);
+console.log(`Verified DDS desktop and mobile runtimes (64 MiB initial, 512 MiB maximum) at upstream revision ${manifest.revision}.`);

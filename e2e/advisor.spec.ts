@@ -203,14 +203,14 @@ test("automatically updates perfect-information DDS suggestions while enabled", 
     expect(errors).toEqual([]);
 });
 
-test("mobile Chrome uses the low-memory runtime for DDS suggestions", async ({ page }) => {
+test("iPhone Chrome uses the low-memory runtime for DDS suggestions", async ({ page }) => {
     await page.addInitScript(() => {
         Object.defineProperties(navigator, {
             userAgent: {
                 configurable: true,
-                get: () => "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36",
+                get: () => "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/131.0.6778.0 Mobile/15E148 Safari/604.1",
             },
-            platform: { configurable: true, get: () => "Linux armv8l" },
+            platform: { configurable: true, get: () => "iPhone" },
             maxTouchPoints: { configurable: true, get: () => 5 },
         });
     });
@@ -239,8 +239,6 @@ test("mobile Chrome uses the low-memory runtime for DDS suggestions", async ({ p
     });
     await expect(ddsToggle).toBeEnabled();
     await expect(ddsToggle).not.toBeChecked();
-    const pause = page.getByRole("button", { name: "Pause analysis", exact: true });
-    if (await pause.isVisible()) await pause.click();
     await page.locator(".advisor-dds-toggle").click();
     await expect(ddsToggle).toBeChecked();
     await expect(page.locator(".advisor-dds-status")).toContainText("DDS-optimal card");

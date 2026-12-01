@@ -661,7 +661,7 @@ function initMemory() {
       // https://github.com/emscripten-core/emscripten/issues/14130
       // And in the pthreads case we definitely need to emit a maximum. So
       // always emit one.
-      "maximum": 32768,
+      "maximum": 8192,
       "shared": true
     });
   }
@@ -4704,7 +4704,7 @@ var getHeapMax = () => // Stay one Wasm page short of 4GB: while e.g. Chrome is 
 // full 4GB Wasm memories, the size will wrap back to 0 bytes in Wasm side
 // for any code that deals with heap sizes, which would require special
 // casing all heap size related code to treat 0 specially.
-2147483648;
+536870912;
 
 var alignMemory = (size, alignment) => {
   assert(alignment, "alignment argument is required");
