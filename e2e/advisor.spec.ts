@@ -203,6 +203,52 @@ test("automatically updates perfect-information DDS suggestions while enabled", 
     expect(errors).toEqual([]);
 });
 
+test("mobile Chrome uses the low-memory runtime for DDS suggestions", async ({ page }) => {
+    await page.addInitScript(() => {
+        Object.defineProperties(navigator, {
+            userAgent: {
+                configurable: true,
+                get: () => "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36",
+            },
+            platform: { configurable: true, get: () => "Linux armv8l" },
+            maxTouchPoints: { configurable: true, get: () => 5 },
+        });
+    });
+
+    const errors: string[] = [];
+    let mobileRuntimeStarted = false;
+    page.on("pageerror", (error) => errors.push(error.message));
+    page.on("worker", (worker) => {
+        if (new URL(worker.url()).pathname.endsWith("/dds/mobile/runtime-worker.js")) {
+            mobileRuntimeStarted = true;
+        }
+    });
+
+    await openApp(page);
+    await page.getByRole("tab", { name: "Single-dummy advisor", exact: true }).click();
+    await page.locator("#advisor-validation-folder").setInputFiles(validationFixtureFiles());
+    await expect(page.locator(".advisor-validation-picker [role=status]"))
+        .toContainText("Selected 2 local files");
+    await page.getByRole("button", { name: "Pick random validation board", exact: true }).click();
+    await expect(page.locator(".advisor-validation-picker [role=status]"))
+        .toContainText("Loaded 1NT by West");
+    await expect(page.locator(".advisor-analysis")).toBeVisible();
+
+    const ddsToggle = page.getByRole("switch", {
+        name: "Automatically update DDS perfect-information suggestions", exact: true,
+    });
+    await expect(ddsToggle).toBeEnabled();
+    await expect(ddsToggle).not.toBeChecked();
+    const pause = page.getByRole("button", { name: "Pause analysis", exact: true });
+    if (await pause.isVisible()) await pause.click();
+    await page.locator(".advisor-dds-toggle").click();
+    await expect(ddsToggle).toBeChecked();
+    await expect(page.locator(".advisor-dds-status")).toContainText("DDS-optimal card");
+    await expect(page.locator(".advisor-error")).toHaveCount(0);
+    expect(mobileRuntimeStarted).toBe(true);
+    expect(errors).toEqual([]);
+});
+
 test("invalid visible hands and invalid analysis options surface errors", async ({ page }) => {
     await openApp(page);
     await page.getByRole("tab", { name: "Single-dummy advisor", exact: true }).click();

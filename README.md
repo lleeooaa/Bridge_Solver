@@ -46,3 +46,5 @@ pnpm preview
 Push this project to the `main` branch of a GitHub repository, then set **Settings → Pages → Build and deployment → Source** to **GitHub Actions**. The workflow at `.github/workflows/deploy.yml` builds and deploys the site.
 
 Serve the site over HTTPS. DDS uses WebAssembly threads, so `public/coi-serviceworker.js` enables cross-origin isolation on GitHub Pages; the page may reload on the first visit. Browser support and memory limits still apply, especially on mobile.
+
+Mobile browsers automatically use the separate DDS build under `public/dds/mobile/`. It starts with a 64 MiB WASM heap and pre-spawns two workers instead of the desktop runtime's eight; DDS may allocate more workers on demand, and the heap can grow. This lowers the initial footprint but cannot guarantee that every phone has enough memory for every deal. The mobile build is derived from the same pinned DDS revision; rebuild it with `scripts/build-mobile-dds.ps1` and Bazelisk. `pnpm verify:dds` checks both runtimes, including the mobile WASM's actual minimum memory.

@@ -1,0 +1,5 @@
+This mobile DDS runtime is derived from dds-bridge/dds. The exact upstream
+revision and asset checksums are recorded in manifest.json. It is built with a
+64 MiB initial WASM heap and pre-spawns two workers instead of the adjacent
+desktop runtime's eight; memory growth and on-demand worker creation remain
+enabled. See ../LICENSE and ../NOTICE for the upstream license and attribution.

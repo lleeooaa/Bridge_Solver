@@ -1,7 +1,15 @@
 import { createDdsEngine, type DdsEngine, type DdsResponse } from "./engine";
 
-export const getDdsRuntimeUrl = (): string =>
-    new URL("dds/runtime-worker.js", document.baseURI).href;
+const isMobileDdsBrowser = (): boolean =>
+    /Android|iPhone|iPad|iPod|IEMobile|Windows Phone/i.test(navigator.userAgent)
+    || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+
+export const getDdsRuntimeUrl = (): string => {
+    const workerPath = isMobileDdsBrowser()
+        ? "dds/mobile/runtime-worker.js"
+        : "dds/runtime-worker.js";
+    return new URL(workerPath, document.baseURI).href;
+};
 
 export const createBrowserDdsEngine = (runtimeUrl: string): DdsEngine =>
     createDdsEngine(() => {

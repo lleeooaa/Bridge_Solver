@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RANKS, SUITS, createSampleHands } from "../bridge";
 import { buildPlayState, getLegalCards } from "../play";
-import { createBrowserDdsEngine } from "./browser";
+import { createBrowserDdsEngine, getDdsRuntimeUrl } from "./browser";
 import type { DdsRequest, DdsResponse } from "./engine";
 
 class FakeWorker extends EventTarget {
@@ -34,6 +34,46 @@ beforeEach(() => {
     vi.stubGlobal("Worker", FakeWorker);
 });
 afterEach(() => vi.unstubAllGlobals());
+
+describe("browser DDS runtime selection", () => {
+    const expectRuntimeUrl = (
+        userAgent: string,
+        platform: string,
+        maxTouchPoints: number,
+        runtimePath: string,
+    ): void => {
+        vi.stubGlobal("document", { baseURI: "https://example.test/bridge/" });
+        vi.stubGlobal("navigator", { userAgent, platform, maxTouchPoints });
+        expect(getDdsRuntimeUrl()).toBe(`https://example.test/bridge/${runtimePath}`);
+    };
+
+    it("uses the low-memory runtime on Android", () => {
+        expectRuntimeUrl(
+            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36",
+            "Linux armv8l",
+            5,
+            "dds/mobile/runtime-worker.js",
+        );
+    });
+
+    it("recognizes iPadOS when it presents a desktop user agent", () => {
+        expectRuntimeUrl(
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15) AppleWebKit/605.1.15 Version/17.0 Safari/605.1.15",
+            "MacIntel",
+            5,
+            "dds/mobile/runtime-worker.js",
+        );
+    });
+
+    it("keeps the existing runtime on desktop", () => {
+        expectRuntimeUrl(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36",
+            "Win32",
+            0,
+            "dds/runtime-worker.js",
+        );
+    });
+});
 
 describe("browser DDS worker errors", () => {
     const contract = { level: 1, strain: "no-trump", declarer: "North", doubling: "undoubled" } as const;
