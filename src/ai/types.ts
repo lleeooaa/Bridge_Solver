@@ -31,11 +31,24 @@ export interface AdvisorOptions {
     readonly belief?: { readonly type: "uniform" } | { readonly type: "learned"; readonly manifestUrl: string };
 }
 
+export interface SpadeSplitEstimate {
+    readonly firstDefender: Direction;
+    readonly firstSpades: number;
+    readonly secondDefender: Direction;
+    readonly secondSpades: number;
+    readonly sampleCount: number;
+    readonly weightShare: number;
+    readonly effectiveSampleSize: number;
+    readonly makeProbability: number;
+    readonly expectedTricks: number;
+}
+
 export interface CardEstimate {
     readonly card: Card;
     readonly makeProbability: number;
     readonly expectedTricks: number;
     readonly samplingInterval: readonly [number, number];
+    readonly spadeSplitEstimates: readonly SpadeSplitEstimate[];
 }
 
 export interface Advice {

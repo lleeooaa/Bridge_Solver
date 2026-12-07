@@ -4,7 +4,7 @@ import { buildPlayState, getLegalCards, isDeclarerSide } from "../play";
 import { createNodeDdsEngine } from "../dds/node";
 import { cardKey, type DdsEngine } from "../dds/engine";
 import { analyzeAdvisor } from "./analyze";
-import { buildObservation, getObservedPlayableCards } from "./observation";
+import { buildObservation, getHiddenAllocation, getObservedPlayableCards } from "./observation";
 import { createAdvisorContext, parseAuction } from "./context";
 import { endgameHistory, fixture } from "./fixtures.test-support";
 import {
@@ -24,12 +24,16 @@ const exhaustive = (input: SolverInput, history: readonly PlayedCard[]): number 
 describe("single-dummy Monte Carlo aggregation", () => {
     it("uses joint posterior weights rather than counting weighted worlds as uniform samples", async () => {
         const { input, deal } = fixture();
-        const history = endgameHistory(deal);
+        const history = endgameHistory(deal).slice(0, 1);
         const observation = buildObservation(input, history);
+        const hidden = getHiddenAllocation(observation, input.contract);
         const keyCard = observation.unseenCards[0];
         if (keyCard === undefined) throw new Error("Missing test card.");
         const keyIndex = ["spades", "hearts", "diamonds", "clubs"].indexOf(keyCard.suit) * 13 +
             "23456789TJQKA".indexOf(keyCard.rank);
+        const evaluated: Array<{
+            firstSpades: number; secondSpades: number; weight: number; tricks: number;
+        }> = [];
         const manifest = { schema: BELIEF_MODEL_SCHEMA, id: "joint-test", version: "1",
             featureSchema: BELIEF_FEATURE_SCHEMA, outputSchema: BELIEF_OUTPUT_SCHEMA } satisfies BeliefModel["manifest"];
         const belief: BeliefModel = {
@@ -40,19 +44,70 @@ describe("single-dummy Monte Carlo aggregation", () => {
         };
         const engine: DdsEngine = {
             dispose: () => {},
-            evaluate: async (state) => getLegalCards(state).map((card) => ({
-                card, declarerTricks: state.hands.East[keyCard.suit].includes(keyCard.rank) ? 9 : 8,
-            })),
+            evaluate: async (state) => {
+                const hasKeyCard = state.hands[hidden.first][keyCard.suit].includes(keyCard.rank);
+                const tricks = hasKeyCard ? 9 : 8;
+                evaluated.push({
+                    firstSpades: state.hands[hidden.first].spades.length,
+                    secondSpades: state.hands[hidden.second].spades.length,
+                    weight: hasKeyCard ? 9 : 1,
+                    tricks,
+                });
+                return getLegalCards(state).map((card) => ({ card, declarerTricks: tricks }));
+            },
         };
         const advice = await analyzeAdvisor(input, history,
-            { samples: 6, seed: 33, belief: { type: "learned", manifestUrl: "unused" } },
+            { samples: 128, seed: 33, belief: { type: "learned", manifestUrl: "unused" } },
             engine, new AbortController().signal, undefined, belief);
         expect(advice.model).toBe("learned-joint");
-        expect(advice.effectiveSampleSize).toBeCloseTo(900 / 246);
-        expect(advice.candidates[0]?.makeProbability).toBeCloseTo(0.9);
-        expect(advice.candidates[0]?.expectedTricks).toBeCloseTo(8.9);
-        expect(advice.candidates[0]?.samplingInterval).toEqual([0, 1]);
-        expect(advice.warning).toMatch(/effective sample size/i);
+        const firstCandidate = advice.candidates[0];
+        if (firstCandidate === undefined) throw new Error("Missing test candidate.");
+        const totalWeight = evaluated.reduce((total, sample) => total + sample.weight, 0);
+        const squareWeight = evaluated.reduce((total, sample) => total + sample.weight ** 2, 0);
+        const weightedMakes = evaluated.reduce((total, sample) =>
+            total + sample.weight * Number(sample.tricks >= input.contract.level + 6), 0);
+        const weightedTricks = evaluated.reduce((total, sample) => total + sample.weight * sample.tricks, 0);
+        expect(advice.effectiveSampleSize).toBeCloseTo(totalWeight ** 2 / squareWeight);
+        expect(firstCandidate.makeProbability).toBeCloseTo(weightedMakes / totalWeight);
+        expect(firstCandidate.expectedTricks).toBeCloseTo(weightedTricks / totalWeight);
+        expect(evaluated.some((sample) => sample.weight === 1)).toBe(true);
+        expect(evaluated.some((sample) => sample.weight === 9)).toBe(true);
+        expect(firstCandidate.makeProbability).not.toBeCloseTo(
+            evaluated.filter((sample) => sample.tricks >= input.contract.level + 6).length / evaluated.length);
+        const expectedSplits = new Map<string, {
+            sampleCount: number; weight: number; squareWeight: number; makes: number; tricks: number;
+            lowWeightSamples: number; highWeightSamples: number;
+        }>();
+        for (const sample of evaluated) {
+            const key = `${sample.firstSpades}:${sample.secondSpades}`;
+            const total = expectedSplits.get(key) ?? {
+                sampleCount: 0, weight: 0, squareWeight: 0, makes: 0, tricks: 0,
+                lowWeightSamples: 0, highWeightSamples: 0,
+            };
+            total.sampleCount += 1;
+            total.weight += sample.weight;
+            total.squareWeight += sample.weight ** 2;
+            total.makes += sample.weight * Number(sample.tricks >= input.contract.level + 6);
+            total.tricks += sample.weight * sample.tricks;
+            total.lowWeightSamples += Number(sample.weight === 1);
+            total.highWeightSamples += Number(sample.weight === 9);
+            expectedSplits.set(key, total);
+        }
+        expect(expectedSplits.size).toBeGreaterThan(1);
+        expect([...expectedSplits.values()].some((split) =>
+            split.lowWeightSamples > 0 && split.highWeightSamples > 0)).toBe(true);
+        expect(firstCandidate.spadeSplitEstimates).toHaveLength(expectedSplits.size);
+        for (const split of firstCandidate.spadeSplitEstimates) {
+            const expected = expectedSplits.get(`${split.firstSpades}:${split.secondSpades}`);
+            if (expected === undefined) throw new Error("Unexpected spade split.");
+            expect(split.firstDefender).toBe(hidden.first);
+            expect(split.secondDefender).toBe(hidden.second);
+            expect(split.sampleCount).toBe(expected.sampleCount);
+            expect(split.weightShare).toBeCloseTo(expected.weight / totalWeight);
+            expect(split.effectiveSampleSize).toBeCloseTo(expected.weight ** 2 / expected.squareWeight);
+            expect(split.makeProbability).toBeCloseTo(expected.makes / expected.weight);
+            expect(split.expectedTricks).toBeCloseTo(expected.tricks / expected.weight);
+        }
         await expect(analyzeAdvisor(input, history,
             { samples: 6, seed: 33, belief: { type: "learned", manifestUrl: "unused" } },
             engine, new AbortController().signal)).rejects.toThrow(/no belief model/);
@@ -177,9 +232,11 @@ describe("single-dummy Monte Carlo aggregation", () => {
         const { input, deal } = fixture();
         const history = endgameHistory(deal);
         const observation = buildObservation(input, history);
+        const hidden = getHiddenAllocation(observation, input.contract);
         expect(history).toHaveLength(44);
         expect(observation.unseenCards).toHaveLength(4);
         const expected = new Map<string, { makes: number; tricks: number }>();
+        const expectedSplits = new Map<string, Map<string, { samples: number; makes: number; tricks: number }>>();
         const worlds = new Set<string>();
         for (let first = 0; first < 4; first += 1) {
             for (let second = first + 1; second < 4; second += 1) {
@@ -196,6 +253,7 @@ describe("single-dummy Monte Carlo aggregation", () => {
                 });
                 const world = { hands, contract: input.contract };
                 const state = buildPlayState(world, history);
+                const splitKey = `${state.hands[hidden.first].spades.length}:${state.hands[hidden.second].spades.length}`;
                 worlds.add([...state.hands.East.clubs].sort().join(","));
                 for (const card of getLegalCards(state)) {
                     const tricks = exhaustive(world, [...history, { player: state.playerToMove, card }]);
@@ -204,6 +262,13 @@ describe("single-dummy Monte Carlo aggregation", () => {
                     total.makes += Number(tricks >= input.contract.level + 6);
                     total.tricks += tricks;
                     expected.set(key, total);
+                    const bySplit = expectedSplits.get(key) ?? new Map<string, { samples: number; makes: number; tricks: number }>();
+                    const split = bySplit.get(splitKey) ?? { samples: 0, makes: 0, tricks: 0 };
+                    split.samples += 1;
+                    split.makes += Number(tricks >= input.contract.level + 6);
+                    split.tricks += tricks;
+                    bySplit.set(splitKey, split);
+                    expectedSplits.set(key, bySplit);
                 }
             }
         }
@@ -227,6 +292,20 @@ describe("single-dummy Monte Carlo aggregation", () => {
                 if (total === undefined) throw new Error("Unexpected advisor candidate.");
                 expect(candidate.makeProbability).toBe(total.makes / 6);
                 expect(candidate.expectedTricks).toBe(total.tricks / 6);
+                const expectedBySplit = expectedSplits.get(cardKey(candidate.card));
+                if (expectedBySplit === undefined) throw new Error("Missing split estimates.");
+                expect(candidate.spadeSplitEstimates).toHaveLength(expectedBySplit.size);
+                for (const split of candidate.spadeSplitEstimates) {
+                    const splitTotal = expectedBySplit.get(`${split.firstSpades}:${split.secondSpades}`);
+                    if (splitTotal === undefined) throw new Error("Unexpected spade split.");
+                    expect(split.firstDefender).toBe(hidden.first);
+                    expect(split.secondDefender).toBe(hidden.second);
+                    expect(split.sampleCount).toBe(splitTotal.samples);
+                    expect(split.weightShare).toBe(splitTotal.samples / 6);
+                    expect(split.effectiveSampleSize).toBeCloseTo(splitTotal.samples);
+                    expect(split.makeProbability).toBe(splitTotal.makes / splitTotal.samples);
+                    expect(split.expectedTricks).toBe(splitTotal.tricks / splitTotal.samples);
+                }
             }
         } finally {
             tracked.dispose();

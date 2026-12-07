@@ -4,7 +4,7 @@ import { isDeclarerSide } from "../play";
 import {
     buildBeliefFeatures, validateBeliefScores, type BeliefCandidate, type BeliefModel,
 } from "./belief";
-import { buildObservation, getObservedPlayableCards } from "./observation";
+import { buildObservation, getHiddenAllocation, getObservedPlayableCards } from "./observation";
 import { createRandom, positionFromCandidate, samplePosition } from "./sampling";
 import type { Advice, AdvisorInput, AdvisorOptions } from "./types";
 
@@ -33,6 +33,7 @@ export const analyzeAdvisor = async (
     if (observation.isComplete || !isDeclarerSide(observation.playerToMove, input.contract)) {
         throw new Error("Advice is available only on declarer or dummy turns, after the opening lead.");
     }
+    const hiddenAllocation = getHiddenAllocation(observation, input.contract);
     const started = performance.now();
     const cards = getObservedPlayableCards(observation, input.contract);
     const results: number[][] = cards.map(() => []);
@@ -66,6 +67,10 @@ export const analyzeAdvisor = async (
         positions = Array.from({ length: options.samples }, () => samplePosition(observation, input.contract, random));
         logWeights = positions.map(() => 0);
     }
+    const spadeSplits = positions.map((position) => ({
+        firstSpades: position.hands[hiddenAllocation.first].spades.length,
+        secondSpades: position.hands[hiddenAllocation.second].spades.length,
+    }));
     const evaluatedDeals = new Map<string, ReadonlyMap<string, number>>();
     const snapshot = (samples: number): Advice | undefined => {
         const logs = logWeights.slice(0, samples);
@@ -89,6 +94,40 @@ export const analyzeAdvisor = async (
                     tricks += weight * value;
                     makes += weight * Number(value >= threshold);
                 });
+                const splitTotals = new Map<string, {
+                    firstSpades: number; secondSpades: number; sampleCount: number;
+                    weight: number; squareWeight: number; makes: number; tricks: number;
+                }>();
+                values.forEach((value, n) => {
+                    const split = spadeSplits[n];
+                    const weight = weights[n];
+                    if (split === undefined || weight === undefined) throw new Error("Missing spade split or importance weight.");
+                    const key = `${split.firstSpades}:${split.secondSpades}`;
+                    const total = splitTotals.get(key) ?? {
+                        ...split, sampleCount: 0, weight: 0, squareWeight: 0, makes: 0, tricks: 0,
+                    };
+                    total.sampleCount += 1;
+                    total.weight += weight;
+                    total.squareWeight += weight ** 2;
+                    total.makes += weight * Number(value >= threshold);
+                    total.tricks += weight * value;
+                    splitTotals.set(key, total);
+                });
+                const spadeSplitEstimates = [...splitTotals.values()]
+                    .filter((split) => split.weight > 0)
+                    .sort((left, right) => left.firstSpades - right.firstSpades ||
+                        left.secondSpades - right.secondSpades)
+                    .map((split) => ({
+                        firstDefender: hiddenAllocation.first,
+                        firstSpades: split.firstSpades,
+                        secondDefender: hiddenAllocation.second,
+                        secondSpades: split.secondSpades,
+                        sampleCount: split.sampleCount,
+                        weightShare: split.weight / sum,
+                        effectiveSampleSize: split.weight ** 2 / split.squareWeight,
+                        makeProbability: split.makes / split.weight,
+                        expectedTricks: split.tricks / split.weight,
+                    }));
                 const probability = makes / sum;
                 let interval = samplingInterval(makes, samples);
                 if (learned && !direct) {
@@ -102,7 +141,10 @@ export const analyzeAdvisor = async (
                     interval = lowEss || variance === 0 ? [0, 1] :
                         [Math.max(0, probability - radius), Math.min(1, probability + radius)];
                 }
-                return { card, makeProbability: probability, expectedTricks: tricks / sum, samplingInterval: interval };
+                return {
+                    card, makeProbability: probability, expectedTricks: tricks / sum,
+                    samplingInterval: interval, spadeSplitEstimates,
+                };
             }).sort((left, right) => right.makeProbability - left.makeProbability ||
                 right.expectedTricks - left.expectedTricks || cardKey(left.card).localeCompare(cardKey(right.card))),
             samples, requestedSamples: options.samples, seed: options.seed,

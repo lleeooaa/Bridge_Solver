@@ -300,7 +300,7 @@
     overflow-x: auto;
 }
 
-.advisor-results {
+.advisor-results, .advisor-split-results {
     width: 100%;
     margin-top: 16px;
     border-collapse: collapse;
@@ -308,14 +308,14 @@
     font-size: 13px;
 }
 
-.advisor-results caption {
+.advisor-results caption, .advisor-split-results caption {
     padding: 12px 0;
     text-align: left;
     color: #52665a;
     font-size: 12px;
 }
 
-.advisor-results th, .advisor-results td {
+.advisor-results th, .advisor-results td, .advisor-split-results th, .advisor-split-results td {
     padding: 12px 8px;
     border-bottom: 1px solid var(--line);
     white-space: nowrap;

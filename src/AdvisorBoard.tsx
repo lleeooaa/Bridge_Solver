@@ -19,7 +19,7 @@ import {
 } from "./ai/context";
 import { defaultBeliefManifestUrl } from "./ai/modelPolicy";
 import { buildObservation, getDummy, getObservedPlayableCards } from "./ai/observation";
-import type { Advice, AdvisorInput } from "./ai/types";
+import type { Advice, AdvisorInput, SpadeSplitEstimate } from "./ai/types";
 import { createBrowserDdsEngine, getDdsRuntimeUrl } from "./dds/browser";
 import { cardKey } from "./dds/engine";
 import { createDdsAnalysisSession } from "./dds/session";
@@ -30,6 +30,11 @@ const strains = [...SUITS, "no-trump"] as const;
 const doublingOptions = ["undoubled", "doubled", "redoubled"] as const;
 const messageFor = (error: unknown): string => error instanceof Error ? error.message : "Advisor failed.";
 const percent = (value: number): string => `${(value * 100).toFixed(1)}%`;
+const formatSpadeSplit = (split: SpadeSplitEstimate): string => [
+    { seat: split.firstDefender, spades: split.firstSpades },
+    { seat: split.secondDefender, spades: split.secondSpades },
+].sort((left, right) => DIRECTIONS.indexOf(left.seat) - DIRECTIONS.indexOf(right.seat))
+    .map(({ seat, spades }) => `${seat} ${spades}`).join(" / ");
 const vulnerabilityLabels: Record<Vulnerability, string> = {
     unknown: "Unknown", none: "Neither side", "north-south": "North / South", "east-west": "East / West", both: "Both sides",
 };
@@ -1042,6 +1047,29 @@ const AdvisorBoard = ({ active }: { active: boolean }) => {
                                         ))}</tbody>
                                     </table>
                                 </div>
+                            )}
+                            {advice !== undefined && (
+                                <details className="advisor-split-diagnostics">
+                                    <summary>Show DDS estimates by remaining spade split</summary>
+                                    <p className="advisor-help">
+                                        Weight share estimates how much analysis weight falls in each split. Samples / ESS shows raw and effective support.
+                                        DDS still sees every sampled full deal, so these rows are diagnostic and do not change the overall card ranking.
+                                    </p>
+                                    <div className="advisor-table-scroll">
+                                        <table className="advisor-split-results">
+                                            <caption>Conditional double-dummy estimates by defenders' remaining spades.</caption>
+                                            <thead><tr><th>Card</th><th>Defenders' spades</th><th>Weight share</th><th>Samples / ESS</th><th>Make estimate</th><th>Expected tricks</th></tr></thead>
+                                            <tbody>{advice.candidates.flatMap((candidate) => candidate.spadeSplitEstimates.map((split) => (
+                                                <tr key={`${cardKey(candidate.card)}-${split.firstDefender}-${split.firstSpades}-${split.secondSpades}`}>
+                                                    <td>{formatCard(candidate.card)}</td><td>{formatSpadeSplit(split)}</td>
+                                                    <td>{percent(split.weightShare)}</td>
+                                                    <td>{split.sampleCount} / {split.effectiveSampleSize.toFixed(1)}</td>
+                                                    <td>{percent(split.makeProbability)}</td><td>{split.expectedTricks.toFixed(2)}</td>
+                                                </tr>
+                                            )))}</tbody>
+                                        </table>
+                                    </div>
+                                </details>
                             )}
                             <p className="advisor-help">Intervals measure Monte Carlo sampling uncertainty only. {advice?.intervalKind === "importance-asymptotic"
                                 ? "Importance-sampling intervals use weighted variance, not Wilson intervals; [0%, 100%] is shown when ESS or variation is insufficient. "
