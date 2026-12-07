@@ -18,11 +18,12 @@ Pick a bundled example or load a complete validation deal to enable the automati
 The advisor's **Samples** field accepts any whole number from 1 to 1000. Press
 Enter or leave the field to apply the new count and rerun the analysis.
 
-Expand **Show DDS estimates by remaining spade split** to compare each candidate
-within the defenders' sampled remaining-spade distributions. It shows the
-conditional make/trick estimates and sample support without changing the overall
-card ranking. These are still double-dummy diagnostics: DDS sees each sampled
-full deal when evaluating a candidate.
+Expand **Explore DDS estimates by suit split** to inspect any suit; the contract
+trump is selected by default (spades for no-trump). Split-share bars summarize
+the sampled hidden-hand distribution, and the table compares each candidate's
+conditional make/trick estimates without changing the overall ranking. These
+are still double-dummy diagnostics: DDS sees each sampled full deal when
+evaluating a candidate.
 
 Learned-model bundles may optionally include a checksum-verified `stepDecoder.onnx`.
 When present, the advisor samples legal hidden deals directly from the model and

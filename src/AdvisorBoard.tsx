@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import {
     DIRECTIONS, RANKS, SUITS, formatHand, parseHandNotation,
-    type Card, type Contract, type EngineAnalysisSession, type PlayedCard, type SolverInput,
+    type Card, type Contract, type EngineAnalysisSession, type PlayedCard, type SolverInput, type Suit,
 } from "./bridge";
 import { createAdvisorClient, type AdvisorClient } from "./ai/advisorClient";
 import { buildBeliefFeatures } from "./ai/belief";
@@ -19,7 +19,7 @@ import {
 } from "./ai/context";
 import { defaultBeliefManifestUrl } from "./ai/modelPolicy";
 import { buildObservation, getDummy, getObservedPlayableCards } from "./ai/observation";
-import type { Advice, AdvisorInput, SpadeSplitEstimate } from "./ai/types";
+import type { Advice, AdvisorInput, SuitSplitEstimate } from "./ai/types";
 import { createBrowserDdsEngine, getDdsRuntimeUrl } from "./dds/browser";
 import { cardKey } from "./dds/engine";
 import { createDdsAnalysisSession } from "./dds/session";
@@ -30,11 +30,14 @@ const strains = [...SUITS, "no-trump"] as const;
 const doublingOptions = ["undoubled", "doubled", "redoubled"] as const;
 const messageFor = (error: unknown): string => error instanceof Error ? error.message : "Advisor failed.";
 const percent = (value: number): string => `${(value * 100).toFixed(1)}%`;
-const formatSpadeSplit = (split: SpadeSplitEstimate): string => [
-    { seat: split.firstDefender, spades: split.firstSpades },
-    { seat: split.secondDefender, spades: split.secondSpades },
+const suitNames: Record<Suit, string> = {
+    spades: "Spades", hearts: "Hearts", diamonds: "Diamonds", clubs: "Clubs",
+};
+const formatSuitSplit = (split: SuitSplitEstimate): string => [
+    { seat: split.firstDefender, count: split.firstSuitCards },
+    { seat: split.secondDefender, count: split.secondSuitCards },
 ].sort((left, right) => DIRECTIONS.indexOf(left.seat) - DIRECTIONS.indexOf(right.seat))
-    .map(({ seat, spades }) => `${seat} ${spades}`).join(" / ");
+    .map(({ seat, count }) => `${seat} ${count}`).join(" / ");
 const vulnerabilityLabels: Record<Vulnerability, string> = {
     unknown: "Unknown", none: "Neither side", "north-south": "North / South", "east-west": "East / West", both: "Both sides",
 };
@@ -119,6 +122,8 @@ const AdvisorBoard = ({ active }: { active: boolean }) => {
     const [contract, setContract] = useState<Contract>({
         level: 3, strain: "no-trump", declarer: "South", doubling: "undoubled",
     });
+    const [diagnosticSuit, setDiagnosticSuit] = useState<Suit | null>(null);
+    const selectedDiagnosticSuit = diagnosticSuit ?? (contract.strain === "no-trump" ? "spades" : contract.strain);
     const [declarerText, setDeclarerText] = useState("");
     const [dummyText, setDummyText] = useState("");
     const [context, setContext] = useState(createAdvisorContext);
@@ -943,6 +948,7 @@ const AdvisorBoard = ({ active }: { active: boolean }) => {
                                 "Belief model: uniform hard constraints. Auction context is not used." :
                                 "Belief model: learned joint hidden-card allocations. Missing assets or context cause an explicit error, never a silent uniform fallback."}{" "}
                                 Feature downloads contain only visible hands and public information.</p>
+                            <p className="advisor-help">The baseline evaluates each sampled deal with full double-dummy continuation. This is a useful benchmark, but it can assume future declarer choices know the hidden cards.</p>
                             <div className="advisor-fields">
                                 <label htmlFor="advisor-belief-model">Belief model
                                     <select id="advisor-belief-model" value={beliefMode} onChange={(event) => {
@@ -1042,7 +1048,7 @@ const AdvisorBoard = ({ active }: { active: boolean }) => {
                                             ].filter(Boolean).join(" ")}>
                                                 <td><button type="button" className="quiet-button" aria-label={`Play evaluated ${formatCard(candidate.card)}`} onClick={() => play(candidate.card)}>{formatCard(candidate.card)}</button></td>
                                                 <td>{percent(candidate.makeProbability)}</td><td>{candidate.expectedTricks.toFixed(2)}</td>
-                                                <td>{percent(candidate.samplingInterval[0])} - {percent(candidate.samplingInterval[1])}</td>
+                                                <td>{`${percent(candidate.samplingInterval[0])} - ${percent(candidate.samplingInterval[1])}`}</td>
                                             </tr>
                                         ))}</tbody>
                                     </table>
@@ -1050,19 +1056,43 @@ const AdvisorBoard = ({ active }: { active: boolean }) => {
                             )}
                             {advice !== undefined && (
                                 <details className="advisor-split-diagnostics">
-                                    <summary>Show DDS estimates by remaining spade split</summary>
+                                    <summary>Explore DDS estimates by suit split</summary>
                                     <p className="advisor-help">
-                                        Weight share estimates how much analysis weight falls in each split. Samples / ESS shows raw and effective support.
-                                        DDS still sees every sampled full deal, so these rows are diagnostic and do not change the overall card ranking.
+                                        Choose any suit; the contract's trump is selected by default, or spades for no-trump. Bars show each split's share of analysis weight
+                                        (equal-weight sampling reduces this to sample frequency).{" "}
+                                        DDS sees each sampled full deal, so these are diagnostic results and do not change the overall ranking.
                                     </p>
+                                    <label className="advisor-split-suit" htmlFor="advisor-split-suit">Suit to inspect
+                                        <select id="advisor-split-suit" value={selectedDiagnosticSuit} onChange={(event) => {
+                                            const suit = SUITS.find((candidate) => candidate === event.target.value);
+                                            if (suit !== undefined) setDiagnosticSuit(suit);
+                                        }}>
+                                            {SUITS.map((suit) => <option key={suit} value={suit}>{suitNames[suit]}</option>)}
+                                        </select>
+                                    </label>
+                                    <div className="advisor-split-distribution" role="list" aria-label={`${suitNames[selectedDiagnosticSuit]} split distribution`}>
+                                        {advice.candidates[0]?.suitSplitEstimates
+                                            .filter((split) => split.suit === selectedDiagnosticSuit)
+                                            .map((split) => (
+                                                <div className="advisor-split-distribution-row" role="listitem"
+                                                    key={`${split.firstDefender}-${split.firstSuitCards}-${split.secondSuitCards}`}>
+                                                    <span>{formatSuitSplit(split)}</span>
+                                                    <progress max={1} value={split.weightShare}
+                                                        aria-label={`${formatSuitSplit(split)} analysis weight share`} />
+                                                    <strong>{percent(split.weightShare)}</strong>
+                                                    <small>{split.sampleCount} samples / {split.effectiveSampleSize.toFixed(1)} ESS</small>
+                                                </div>
+                                            ))}
+                                    </div>
                                     <div className="advisor-table-scroll">
                                         <table className="advisor-split-results">
-                                            <caption>Conditional double-dummy estimates by defenders' remaining spades.</caption>
-                                            <thead><tr><th>Card</th><th>Defenders' spades</th><th>Weight share</th><th>Samples / ESS</th><th>Make estimate</th><th>Expected tricks</th></tr></thead>
-                                            <tbody>{advice.candidates.flatMap((candidate) => candidate.spadeSplitEstimates.map((split) => (
-                                                <tr key={`${cardKey(candidate.card)}-${split.firstDefender}-${split.firstSpades}-${split.secondSpades}`}>
-                                                    <td>{formatCard(candidate.card)}</td><td>{formatSpadeSplit(split)}</td>
-                                                    <td>{percent(split.weightShare)}</td>
+                                            <caption>{`Conditional ${suitNames[selectedDiagnosticSuit].toLowerCase()} double-dummy outcomes.`}</caption>
+                                            <thead><tr><th>Card</th><th>Defenders' split</th><th>Samples / ESS</th><th>Make estimate</th><th>Expected tricks</th></tr></thead>
+                                            <tbody>{advice.candidates.flatMap((candidate) => candidate.suitSplitEstimates
+                                                .filter((split) => split.suit === selectedDiagnosticSuit)
+                                                .map((split) => (
+                                                <tr key={`${cardKey(candidate.card)}-${split.suit}-${split.firstDefender}-${split.firstSuitCards}-${split.secondSuitCards}`}>
+                                                    <td>{formatCard(candidate.card)}</td><td>{formatSuitSplit(split)}</td>
                                                     <td>{split.sampleCount} / {split.effectiveSampleSize.toFixed(1)}</td>
                                                     <td>{percent(split.makeProbability)}</td><td>{split.expectedTricks.toFixed(2)}</td>
                                                 </tr>

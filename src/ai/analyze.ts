@@ -1,4 +1,4 @@
-import { RANKS, SUITS, type PlayedCard } from "../bridge";
+import { RANKS, SUITS, type PlayedCard, type Suit } from "../bridge";
 import { analysisAborted, cardKey, type DdsEngine } from "../dds/engine";
 import { isDeclarerSide } from "../play";
 import {
@@ -67,10 +67,11 @@ export const analyzeAdvisor = async (
         positions = Array.from({ length: options.samples }, () => samplePosition(observation, input.contract, random));
         logWeights = positions.map(() => 0);
     }
-    const spadeSplits = positions.map((position) => ({
-        firstSpades: position.hands[hiddenAllocation.first].spades.length,
-        secondSpades: position.hands[hiddenAllocation.second].spades.length,
-    }));
+    const suitSplits = positions.map((position) => SUITS.map((suit) => ({
+        suit,
+        firstSuitCards: position.hands[hiddenAllocation.first][suit].length,
+        secondSuitCards: position.hands[hiddenAllocation.second][suit].length,
+    })));
     const evaluatedDeals = new Map<string, ReadonlyMap<string, number>>();
     const snapshot = (samples: number): Advice | undefined => {
         const logs = logWeights.slice(0, samples);
@@ -95,33 +96,36 @@ export const analyzeAdvisor = async (
                     makes += weight * Number(value >= threshold);
                 });
                 const splitTotals = new Map<string, {
-                    firstSpades: number; secondSpades: number; sampleCount: number;
+                    suit: Suit; firstSuitCards: number; secondSuitCards: number; sampleCount: number;
                     weight: number; squareWeight: number; makes: number; tricks: number;
                 }>();
                 values.forEach((value, n) => {
-                    const split = spadeSplits[n];
+                    const splits = suitSplits[n];
                     const weight = weights[n];
-                    if (split === undefined || weight === undefined) throw new Error("Missing spade split or importance weight.");
-                    const key = `${split.firstSpades}:${split.secondSpades}`;
-                    const total = splitTotals.get(key) ?? {
-                        ...split, sampleCount: 0, weight: 0, squareWeight: 0, makes: 0, tricks: 0,
-                    };
-                    total.sampleCount += 1;
-                    total.weight += weight;
-                    total.squareWeight += weight ** 2;
-                    total.makes += weight * Number(value >= threshold);
-                    total.tricks += weight * value;
-                    splitTotals.set(key, total);
+                    if (splits === undefined || weight === undefined) throw new Error("Missing suit split or importance weight.");
+                    for (const split of splits) {
+                        const key = `${split.suit}:${split.firstSuitCards}:${split.secondSuitCards}`;
+                        const total = splitTotals.get(key) ?? {
+                            ...split, sampleCount: 0, weight: 0, squareWeight: 0, makes: 0, tricks: 0,
+                        };
+                        total.sampleCount += 1;
+                        total.weight += weight;
+                        total.squareWeight += weight ** 2;
+                        total.makes += weight * Number(value >= threshold);
+                        total.tricks += weight * value;
+                        splitTotals.set(key, total);
+                    }
                 });
-                const spadeSplitEstimates = [...splitTotals.values()]
+                const suitSplitEstimates = [...splitTotals.values()]
                     .filter((split) => split.weight > 0)
-                    .sort((left, right) => left.firstSpades - right.firstSpades ||
-                        left.secondSpades - right.secondSpades)
+                    .sort((left, right) => SUITS.indexOf(left.suit) - SUITS.indexOf(right.suit) ||
+                        left.firstSuitCards - right.firstSuitCards || left.secondSuitCards - right.secondSuitCards)
                     .map((split) => ({
+                        suit: split.suit,
                         firstDefender: hiddenAllocation.first,
-                        firstSpades: split.firstSpades,
+                        firstSuitCards: split.firstSuitCards,
                         secondDefender: hiddenAllocation.second,
-                        secondSpades: split.secondSpades,
+                        secondSuitCards: split.secondSuitCards,
                         sampleCount: split.sampleCount,
                         weightShare: split.weight / sum,
                         effectiveSampleSize: split.weight ** 2 / split.squareWeight,
@@ -129,7 +133,7 @@ export const analyzeAdvisor = async (
                         expectedTricks: split.tricks / split.weight,
                     }));
                 const probability = makes / sum;
-                let interval = samplingInterval(makes, samples);
+                let interval: readonly [number, number] = samplingInterval(makes, samples);
                 if (learned && !direct) {
                     let variance = 0;
                     values.forEach((value, n) => {
@@ -143,7 +147,7 @@ export const analyzeAdvisor = async (
                 }
                 return {
                     card, makeProbability: probability, expectedTricks: tricks / sum,
-                    samplingInterval: interval, spadeSplitEstimates,
+                    samplingInterval: interval, suitSplitEstimates,
                 };
             }).sort((left, right) => right.makeProbability - left.makeProbability ||
                 right.expectedTricks - left.expectedTricks || cardKey(left.card).localeCompare(cardKey(right.card))),

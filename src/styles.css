@@ -321,12 +321,62 @@
     white-space: nowrap;
 }
 
+.advisor-split-diagnostics {
+    margin-top: 16px;
+}
+
+.advisor-split-diagnostics > summary {
+    color: var(--green-dark);
+    cursor: pointer;
+    font-weight: 650;
+}
+
+.advisor-split-suit {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    margin: 12px 0;
+    font-size: 13px;
+}
+
+.advisor-split-suit select {
+    font: inherit;
+}
+
+.advisor-split-distribution {
+    display: grid;
+    gap: 8px;
+    margin: 12px 0 18px;
+}
+
+.advisor-split-distribution-row {
+    display: grid;
+    grid-template-columns: minmax(120px, 200px) minmax(50px, 1fr) 54px minmax(115px, 140px);
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+}
+
+.advisor-split-distribution-row progress {
+    width: 100%;
+}
+
 .advisor-play-history {
     margin-top: 24px;
     padding: 18px;
     border: 1px solid var(--line);
     border-radius: 9px;
     background: var(--surface);
+}
+
+@media (max-width: 640px) {
+    .advisor-split-distribution-row {
+        grid-template-columns: minmax(110px, auto) minmax(40px, 1fr) 54px;
+    }
+
+    .advisor-split-distribution-row small {
+        grid-column: 1 / -1;
+    }
 }
 
 .advisor-play-history-heading, .advisor-history-trick-heading {

@@ -73,9 +73,14 @@ test("learned advisor loads the bundled mixed-system model and explicitly switch
     await expect(page.locator(".advisor-analysis")).toContainText("Research pilot:");
     await expect(page.locator(".advisor-results tbody tr")).toHaveCount(2);
     const splitDetails = page.locator(".advisor-split-diagnostics");
-    await expect(splitDetails.locator("summary")).toHaveText("Show DDS estimates by remaining spade split");
+    await expect(splitDetails.locator("summary")).toHaveText("Explore DDS estimates by suit split");
     await splitDetails.locator("summary").click();
+    const suitSelect = splitDetails.locator("#advisor-split-suit");
+    await expect(suitSelect.locator("option")).toHaveCount(4);
+    await expect(suitSelect).toHaveValue("spades");
+    await suitSelect.selectOption("hearts");
     await expect(splitDetails.locator(".advisor-split-results tbody tr")).toHaveCount(2);
+    await expect(splitDetails.locator(".advisor-split-results caption")).toContainText("hearts");
     await page.locator("#advisor-samples").fill("1001");
     await page.locator("#advisor-samples").press("Enter");
     await expect(page.locator("#advisor-samples-error")).toContainText("between 1 and 1000");
