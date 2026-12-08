@@ -34,7 +34,7 @@ hands.
 Learned-model bundles may optionally include a checksum-verified `stepDecoder.onnx`.
 When present, the advisor samples legal hidden deals directly from the model and
 uses equal weights; older bundles continue to use a uniform proposal with
-importance weights. The bundled `human-pilot-best-v2-3` model includes a
+importance weights. The bundled `human-pilot-best-v2-4` model includes a
 matching step decoder and uses direct model-guided sampling. A step decoder
 must come from the same checkpoint as the encoder and decoder and uses
 relational tensor schema v2.

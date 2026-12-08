@@ -69,7 +69,7 @@ test("learned advisor loads the bundled mixed-system model and explicitly switch
     await expect(page.locator(".advisor-analysis [role=status]")).toContainText("Analysis complete.");
     await expect(page.locator(".advisor-analysis")).toContainText("model-guided draws (equal weights)");
     await expect(page.locator(".advisor-analysis")).toContainText("Effective sample size: 1.0 / 1.");
-    await expect(page.locator(".advisor-analysis")).toContainText("Model: human-pilot-best-v2-3 v1.0.0.");
+    await expect(page.locator(".advisor-analysis")).toContainText("Model: human-pilot-best-v2-4 v1.0.0.");
     await expect(page.locator(".advisor-analysis")).toContainText("Research pilot:");
     await expect(page.locator(".advisor-results:not(.advisor-card-probabilities) tbody tr")).toHaveCount(2);
     const splitDetails = page.locator(".advisor-split-diagnostics");

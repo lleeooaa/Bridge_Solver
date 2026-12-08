@@ -1,6 +1,6 @@
 {
   "schema": "bridge-belief-model/v1",
-  "id": "human-pilot-best-v2-3",
+  "id": "human-pilot-best-v2-4",
   "version": "1.0.0",
   "featureSchema": "bridge-declarer-features/v1",
   "outputSchema": "bridge-hidden-deal-log-weights/v1",
@@ -14,35 +14,35 @@
   "datasetSha256": "f113bc0ba61246446467ba1ad0b5e872185a7abf6690760ce5e6e4c252592286",
   "distributionApproval": {
     "schema": "bridge-model-distribution-approval/v1",
-    "checkpoint_sha256": "e64bfc68728e498173a5ef660b7fb87478059754db1068ce3cda984c03376191",
+    "checkpoint_sha256": "6e65febf06d25426107a86c6b16c7c18be85c7caccd20ec8e8131f7e1f1b922c",
     "dataset_sha256": "f113bc0ba61246446467ba1ad0b5e872185a7abf6690760ce5e6e4c252592286",
-    "approved_at": "2026-12-01",
+    "approved_at": "2026-12-08",
     "approved_by": "user",
     "scope": "public-derived-model-assets",
-    "permission_evidence": "On 2026-12-01, the user requested testing and deployment of best_v2 (3) to the GitHub Pages project. This is recorded as approval to publicly distribute the derived model assets. User attestation only; source rights and terms are not independently verified."
+    "permission_evidence": "On 2026-12-08, the user explicitly authorized distribution of best_v2 (4) to the GitHub Pages project."
   },
   "assets": {
     "encoder": {
       "file": "encoder.onnx",
-      "sha256": "addc736e44192c87640bd3a4d5c393f05439c092f4fcb04a89479ab502281d22",
+      "sha256": "445ec1f91c88c87b349c8bbb9938fd570e0f3f2293bdc26e52f0d23f892e53af",
       "bytes": 2523326
     },
     "decoder": {
       "file": "decoder.onnx",
-      "sha256": "6484990038e4d421e582f91ea9f8a20efa51314402124a430a334c5d58629ff7",
+      "sha256": "4bf3cf1332612d904cad664e1eb7ac0768ebea5e364503c94940f7879bccaad7",
       "bytes": 907198
     },
     "stepDecoder": {
       "file": "stepDecoder.onnx",
-      "sha256": "07e0868172464cd2aa2a03088b8b7f8de09be2926cb2303407cb35e37c1c8b63",
+      "sha256": "b0c5b29549b46305d44c392a6d9fce23ca4f9ec0cd56cd4a6ce143564b783d6e",
       "bytes": 906734
     }
   },
   "exportParity": {
     "absoluteTolerance": 0.0001,
     "relativeTolerance": 0.0001,
-    "maximumAbsoluteError": 1.1444091796875e-05,
-    "maximumStepAbsoluteError": 1.6689300537109375e-06
+    "maximumAbsoluteError": 7.62939453125e-06,
+    "maximumStepAbsoluteError": 1.341104507446289e-06
   },
   "limitations": [
     "Free-text convention notes are stored but not encoded by this model.",

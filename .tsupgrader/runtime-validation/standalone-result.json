@@ -1,7 +1,7 @@
 {
   "planHash": "4cef7012c0d7724a61a9799e2a773aa3208aadb886b2c6879d2f985e5a5b977f",
   "phase": "standalone",
-  "recordedAtUtc": "2026-12-07T08:49:12.1812226Z",
+  "recordedAtUtc": "2026-12-08T07:42:21.8490530Z",
   "retryCount": 0,
   "resetBaseline": false,
   "complete": true,
@@ -20,25 +20,25 @@
         "skippedReason": null,
         "exitCode": 0,
         "outputSample": "\r\n\u003E bridge-solver-ui@0.1.0 typecheck D:\\python\\AI_Vibe_projects\\Bridge_Solver_GitHub_Pages\r\n\u003E tsc --noEmit\r\n\r\n",
-        "durationMs": 5604
+        "durationMs": 7326
       },
       {
         "name": "tests-pass",
         "kind": "process",
         "verificationMethod": "test-results",
-        "passed": false,
+        "passed": true,
         "timedOut": false,
         "skipped": false,
         "skippedReason": null,
-        "exitCode": 1,
-        "outputSample": "\r\n\u003E bridge-solver-ui@0.1.0 test D:\\python\\AI_Vibe_projects\\Bridge_Solver_GitHub_Pages\r\n\u003E vitest run src\r\n\r\n\r\n RUN  v5.0.5 D:/python/AI_Vibe_projects/Bridge_Solver_GitHub_Pages\r\n\r\n \u276F src/solver.test.ts (159 tests | 1 failed) 76808ms\r\n   \u276F contract proof (65)\r\n     \u00D7 matches exhaustive minimax and preserves the optimal value along every replay prefix (seed 31) 33320ms\r\n\r\n\u23AF\u23AF\u23AF\u23AF\u23AF\u23AF\u23AF Failed Tests 1 \u23AF\u23AF\u23AF\u23AF\u23AF\u23AF\u23AF\r\n\r\n FAIL  src/solver.test.ts \u003E contract proof \u003E matches exhaustive minimax and preserves the optimal value along every replay prefix (seed 31)\r\nError: Test timed out in 30000ms.\r\nIf this is a long-running test, pass a timeout value as the last argument or configure it globally with \u0022testTimeout\u0022.\r\n \u276F src/solver.test.ts:280:65\r\n    278|     });\r\n    279|\r\n    280|     it.each(Array.from({ length: 40 }, (_, index) =\u003E index \u002B 1))(\r\n       |                                                                 ^\r\n    281|         \u0022matches exhaustive minimax and preserves the optimal value al\u2026\r\n    282|         (seed) =\u003E {\r\n\r\n\u23AF\u23AF\u23AF\u23AF\u23AF\u23AF\u23AF\u23AF\u23AF\u23AF\u23AF\u23AF\u23AF\u23AF\u23AF\u23AF\u23AF\u23AF\u23AF\u23AF\u23AF\u23AF\u23AF\u23AF[1/1]\u23AF\r\n\r\n\r\n Test Files  1 failed | 16 passed (17)\r\n      Tests  1 failed | 237 passed (238)\r\n   Start at  16:46:54\r\n   Duration  84.60s (tests 96%, import 2%, transform 1%, worker 1%)\r\n\r\n\u2009ELIFECYCLE\u2009 Test failed. See above for more details.\r\n",
-        "durationMs": 86231,
+        "exitCode": 0,
+        "outputSample": "\r\n\u003E bridge-solver-ui@0.1.0 test D:\\python\\AI_Vibe_projects\\Bridge_Solver_GitHub_Pages\r\n\u003E vitest run src\r\n\r\n\r\n RUN  v5.0.5 D:/python/AI_Vibe_projects/Bridge_Solver_GitHub_Pages\r\n\r\n\r\n Test Files  16 passed (16)\r\n      Tests  234 passed (234)\r\n   Start at  15:40:48\r\n   Duration  38.23s (tests 92%, import 5%, worker 2%, transform 1%)\r\n\r\n",
+        "durationMs": 40374,
         "testResults": {
           "testFramework": "vitest",
           "runnerDetectedFrom": "package_json",
-          "testsTotal": 238,
-          "testsPassed": 237,
-          "testsFailed": 1,
+          "testsTotal": 234,
+          "testsPassed": 234,
+          "testsFailed": 0,
           "testsSkipped": 0,
           "parseFailed": false
         }
@@ -52,8 +52,8 @@
         "skipped": false,
         "skippedReason": null,
         "exitCode": 0,
-        "outputSample": "\r\n\u003E bridge-solver-ui@0.1.0 build D:\\python\\AI_Vibe_projects\\Bridge_Solver_GitHub_Pages\r\n\u003E pnpm verify:dds \u0026\u0026 pnpm verify:model-distribution \u0026\u0026 node scripts/stage-belief-runtime.mjs \u0026\u0026 rsbuild build\r\n\r\n\r\n\u003E bridge-solver-ui@0.1.0 verify:dds D:\\python\\AI_Vibe_projects\\Bridge_Solver_GitHub_Pages\r\n\u003E node scripts/verify-dds.mjs\r\n\r\nVerified DDS desktop and mobile runtimes (64 MiB initial, 512 MiB maximum) at upstream revision c1dd5e03504f072d74a2c557cd15e43d7573fde6.\r\n\r\n\u003E bridge-solver-ui@0.1.0 verify:model-distribution D:\\python\\AI_Vibe_projects\\Bridge_Solver_GitHub_Pages\r\n\u003E node scripts/verify-model-distribution.mjs\r\n\r\nPublic model distribution checks passed.\r\nRsbuild v2.2.14\r\n\r\ninfo    build started...\r\nready   built in 0.26s\r\n\r\nFile (web)                                       Size       Gzip   \r\ndist\\index.html                                  0.95 kB    0.49 kB\r\ndist\\static\\js\\async\\ma.b62bb495ff.js            7.9 kB     3.2 kB\r\ndist\\static\\js\\async\\u.84da79296c.js             8.3 kB     3.2 kB\r\ndist\\static\\css\\index.57733d9b0b.css             30.5 kB    7.1 kB\r\ndist\\static\\js\\async\\e.9b225171b7.js             33.2 kB    11.5 kB\r\ndist\\static\\js\\async\\m.4672a3dc0a.js             47.8 kB    15.3 kB\r\ndist\\static\\assets\\ort.wasm.min.0d85fb22ee.mjs   48.3 kB    15.3 kB\r\ndist\\static\\js\\index.ceb2b5d279.js               117.7 kB   32.8 kB\r\ndist\\static\\js\\lib-react.78a7a00a49.js           218.2 kB   68.7 kB\r\n\r\n                                        Total:   512.8 kB   157.5 kB\r\n\r\n",
-        "durationMs": 3919
+        "outputSample": "\r\n\u003E bridge-solver-ui@0.1.0 build D:\\python\\AI_Vibe_projects\\Bridge_Solver_GitHub_Pages\r\n\u003E pnpm verify:dds \u0026\u0026 pnpm verify:model-distribution \u0026\u0026 node scripts/stage-belief-runtime.mjs \u0026\u0026 rsbuild build\r\n\r\n\r\n\u003E bridge-solver-ui@0.1.0 verify:dds D:\\python\\AI_Vibe_projects\\Bridge_Solver_GitHub_Pages\r\n\u003E node scripts/verify-dds.mjs\r\n\r\nVerified DDS desktop and mobile runtimes (64 MiB initial, 512 MiB maximum) at upstream revision c1dd5e03504f072d74a2c557cd15e43d7573fde6.\r\n\r\n\u003E bridge-solver-ui@0.1.0 verify:model-distribution D:\\python\\AI_Vibe_projects\\Bridge_Solver_GitHub_Pages\r\n\u003E node scripts/verify-model-distribution.mjs\r\n\r\nPublic model distribution checks passed.\r\nRsbuild v2.2.14\r\n\r\ninfo    build started...\r\nready   built in 0.27s\r\n\r\nFile (web)                                       Size       Gzip   \r\ndist\\index.html                                  0.95 kB    0.49 kB\r\ndist\\static\\js\\async\\ma.b62bb495ff.js            7.9 kB     3.2 kB\r\ndist\\static\\js\\async\\u.84da79296c.js             8.3 kB     3.2 kB\r\ndist\\static\\js\\async\\3.242e23c836.js             26.9 kB    9.8 kB\r\ndist\\static\\css\\index.71f984a5d5.css             30.7 kB    7.2 kB\r\ndist\\static\\js\\async\\m.4672a3dc0a.js             47.8 kB    15.3 kB\r\ndist\\static\\assets\\ort.wasm.min.0d85fb22ee.mjs   48.3 kB    15.3 kB\r\ndist\\static\\js\\index.4138d32966.js               117.4 kB   32.6 kB\r\ndist\\static\\js\\lib-react.78a7a00a49.js           218.2 kB   68.7 kB\r\n\r\n                                        Total:   506.4 kB   155.7 kB\r\n\r\n",
+        "durationMs": 4204
       },
       {
         "name": "home-page-served",
@@ -64,8 +64,8 @@
         "skipped": false,
         "skippedReason": null,
         "exitCode": null,
-        "outputSample": "HTTP 200\n\u003C!doctype html\u003E\r\n\u003Chtml lang=\u0022en\u0022\u003E\r\n    \u003Chead\u003E\r\n        \u003Cmeta charset=\u0022UTF-8\u0022 /\u003E\r\n        \u003Cmeta name=\u0022viewport\u0022 content=\u0022width=device-width, initial-scale=1.0\u0022 /\u003E\r\n        \u003Cmeta\r\n            name=\u0022description\u0022\r\n            content=\u0022Analyze bridge deals with library DDS or explore single-dummy advice from two visible hands.\u0022\r\n        /\u003E\r\n        \u003Cmeta name=\u0022theme-color\u0022 content=\u0022#f4f6f4\u0022 /\u003E\r\n        \u003Ctitle\u003EBridge Solver | Deal Builder\u003C/title\u003E\r\n        \u003Cscript\u003E\r\n            window.coi = {\r\n                doReload: () =\u003E navigator.serviceWorker.ready.then(() =\u003E window.location.reload()),\r\n            };\r\n        \u003C/script\u003E\r\n        \u003Cscript src=\u0022./coi-serviceworker.js\u0022\u003E\u003C/script\u003E\r\n    \u003Cscript defer src=\u0022/static/js/lib-react.js\u0022\u003E\u003C/script\u003E\u003Cscript defer src=\u0022/static/js/vendors-node_modules_pnpm_rsbuild_core_2_2_14_node_modules_rsbuild_core_dist_client_overlay_js.js\u0022\u003E\u003C/script\u003E\u003Cscript defer src=\u0022/static/js/src_dds_browser_ts-data_text_javascript_import_20_7B_20init_20_7D_20from_20_D_3A_2Fpython_2FA-9b4686.js\u0022\u003E\u003C/script\u003E\u003Cscript defer src=\u0022/static/js/src_ai_belief_ts.js\u0022\u003E\u003C/script\u003E\u003Cscript defer src=\u0022/static/js/index.js\u0022\u003E\u003C/script\u003E\u003Clink href=\u0022/static/css/index.css\u0022 rel=\u0022stylesheet\u0022\u003E\u003C/head\u003E\r\n    \u003Cbody\u003E\r\n        \u003Cdiv id=\u0022root\u0022\u003E\u003C/div\u003E\r\n    \u003C/body\u003E\r\n\u003C/html\u003E\r\n\n--- server output ---\n\r\n\u003E bridge-solver-ui@0.1.0 dev D:\\python\\AI_Vibe_projects\\Bridge_Solver_GitHub_Pages\r\n\u003E rsbuild dev --port 3002 --strict-port\r\n\r\nRsbuild v2.2.14\r\n\r\n  \u279C  Local:    http://localhost:3002/\r\n  \u279C  Network:  use --host to expose\r\n\r\nstart   build started...\r\nready   built in 0.12s\r\n",
-        "durationMs": 1580
+        "outputSample": "HTTP 200\n\u003C!doctype html\u003E\r\n\u003Chtml lang=\u0022en\u0022\u003E\r\n    \u003Chead\u003E\r\n        \u003Cmeta charset=\u0022UTF-8\u0022 /\u003E\r\n        \u003Cmeta name=\u0022viewport\u0022 content=\u0022width=device-width, initial-scale=1.0\u0022 /\u003E\r\n        \u003Cmeta\r\n            name=\u0022description\u0022\r\n            content=\u0022Analyze bridge deals with library DDS or explore single-dummy advice from two visible hands.\u0022\r\n        /\u003E\r\n        \u003Cmeta name=\u0022theme-color\u0022 content=\u0022#f4f6f4\u0022 /\u003E\r\n        \u003Ctitle\u003EBridge Solver | Deal Builder\u003C/title\u003E\r\n        \u003Cscript\u003E\r\n            window.coi = {\r\n                doReload: () =\u003E navigator.serviceWorker.ready.then(() =\u003E window.location.reload()),\r\n            };\r\n        \u003C/script\u003E\r\n        \u003Cscript src=\u0022./coi-serviceworker.js\u0022\u003E\u003C/script\u003E\r\n    \u003Cscript defer src=\u0022/static/js/lib-react.js\u0022\u003E\u003C/script\u003E\u003Cscript defer src=\u0022/static/js/vendors-node_modules_pnpm_rsbuild_core_2_2_14_node_modules_rsbuild_core_dist_client_overlay_js.js\u0022\u003E\u003C/script\u003E\u003Cscript defer src=\u0022/static/js/src_dds_browser_ts-data_text_javascript_import_20_7B_20init_20_7D_20from_20_D_3A_2Fpython_2FA-9b4686.js\u0022\u003E\u003C/script\u003E\u003Cscript defer src=\u0022/static/js/src_ai_belief_ts.js\u0022\u003E\u003C/script\u003E\u003Cscript defer src=\u0022/static/js/index.js\u0022\u003E\u003C/script\u003E\u003Clink href=\u0022/static/css/index.css\u0022 rel=\u0022stylesheet\u0022\u003E\u003C/head\u003E\r\n    \u003Cbody\u003E\r\n        \u003Cdiv id=\u0022root\u0022\u003E\u003C/div\u003E\r\n    \u003C/body\u003E\r\n\u003C/html\u003E\r\n",
+        "durationMs": 56
       },
       {
         "name": "dds-comparison-e2e",
@@ -76,8 +76,8 @@
         "skipped": false,
         "skippedReason": null,
         "exitCode": 0,
-        "outputSample": "\r\nRunning 1 test using 1 worker\r\n\r\n  ok 1 e2e\\advisor.spec.ts:160:1 \u203A automatically updates perfect-information DDS suggestions while enabled (4.2s)\r\n\r\n  1 passed (11.9s)\r\n",
-        "durationMs": 13794
+        "outputSample": "\r\nRunning 1 test using 1 worker\r\n\r\n  ok 1 e2e\\advisor.spec.ts:175:1 \u203A automatically updates perfect-information DDS suggestions while enabled (4.8s)\r\n\r\n  1 passed (12.7s)\r\n",
+        "durationMs": 14676
       },
       {
         "name": "learned-mode-single-sample",
@@ -88,8 +88,8 @@
         "skipped": false,
         "skippedReason": null,
         "exitCode": 0,
-        "outputSample": "\r\nRunning 1 test using 1 worker\r\n\r\n  ok 1 e2e\\belief.spec.ts:51:1 \u203A learned advisor loads the bundled mixed-system model and explicitly switches back to uniform (24.3s)\r\n\r\n  1 passed (32.1s)\r\n",
-        "durationMs": 33965
+        "outputSample": "\r\nRunning 1 test using 1 worker\r\n\r\n  ok 1 e2e\\belief.spec.ts:51:1 \u203A learned advisor loads the bundled mixed-system model and explicitly switches back to uniform (25.7s)\r\n\r\n  1 passed (34.4s)\r\n",
+        "durationMs": 36384
       }
     ],
     "executions": [
