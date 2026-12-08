@@ -90,7 +90,10 @@ test("bundled random validation boards work without selecting a folder", async (
     await expect(revealedHands).toHaveCount(0);
     await page.locator(".advisor-validation-reveal-toggle").click();
     await expect(revealToggle).toBeChecked();
+    await expect(page.locator(".advisor-play > .advisor-visible-hands + #advisor-validation-reveal")).toHaveCount(1);
     await expect(revealedHands.locator(".advisor-validation-hand")).toHaveCount(2);
+    await expect(revealedHands.locator(".advisor-card-static").first()).toBeVisible();
+    await expect(revealedHands.getByRole("button")).toHaveCount(0);
 });
 
 test("separate advisor uses only two visible hands and restores reproducible advice after undo", async ({ page }) => {

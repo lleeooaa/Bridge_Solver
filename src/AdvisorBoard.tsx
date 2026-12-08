@@ -787,21 +787,6 @@ const AdvisorBoard = ({ active }: { active: boolean }) => {
                 <p className="advisor-help">
                     Enabled only after selecting a random validation board; this reveals the deal's remaining hidden cards for comparison.
                 </p>
-                {showValidationRemainingCards && hasValidationFullInformation && input !== null && (
-                    <div className="advisor-public-trick" id="advisor-validation-reveal"
-                        role="region" aria-label="Actual remaining defender cards">
-                        <h3>Actual remaining defender cards</h3>
-                        {validationHistoryConflicts
-                            ? <p role="status">The recorded play conflicts with this validation deal, so its remaining defender cards cannot be shown.</p>
-                            : validationRemainingHands.map(({ seat, hand }) => {
-                                if (hand === null) return null;
-                                const count = SUITS.reduce((total, suit) => total + hand[suit].length, 0);
-                                return <p key={seat} className="advisor-validation-hand">
-                                    <strong>{seat}:</strong> {formatHand(hand)} ({count} cards)
-                                </p>;
-                            })}
-                    </div>
-                )}
                 {validationBoard !== null && <p className="advisor-help">
                     Deal ID: <code>{validationBoard.dealId}</code>. {formatContract(validationBoard.contract)}; opening lead {formatPlayedCard(validationBoard.openingLead)}.
                     Auction: {validationBoard.auction}. The advisor receives only declarer/dummy hands and public context; actual defender hands stay separate and are shown only when the validation reveal is enabled.
@@ -920,6 +905,34 @@ const AdvisorBoard = ({ active }: { active: boolean }) => {
                             </section>
                         ))}
                     </div>
+                    {showValidationRemainingCards && hasValidationFullInformation && input !== null && (
+                        <section className="advisor-validation-reveal" id="advisor-validation-reveal"
+                            role="region" aria-labelledby="advisor-validation-reveal-title">
+                            <h3 id="advisor-validation-reveal-title">Actual remaining defender cards</h3>
+                            {validationHistoryConflicts
+                                ? <p role="status">The recorded play conflicts with this validation deal, so its remaining defender cards cannot be shown.</p>
+                                : <div className="advisor-visible-hands">
+                                    {validationRemainingHands.map(({ seat, hand }) => {
+                                        if (hand === null) return null;
+                                        return <section key={seat} className="play-hand advisor-validation-hand"
+                                            aria-label={`${seat} Defender hand`}>
+                                            <h3>{seat} <span>Defender</span></h3>
+                                            {SUITS.map((suit) => (
+                                                <div key={suit} className="advisor-suit-row"><span>{suit}</span>
+                                                    {[...RANKS].reverse().filter((rank) => hand[suit].includes(rank)).map((rank) => {
+                                                        const card = { suit, rank };
+                                                        return <span key={cardKey(card)} className="advisor-card advisor-card-static">
+                                                            {formatCard(card)}
+                                                        </span>;
+                                                    })}
+                                                    {hand[suit].length === 0 && <span className="advisor-void">-</span>}
+                                                </div>
+                                            ))}
+                                        </section>;
+                                    })}
+                                </div>}
+                        </section>
+                    )}
                     <div className="advisor-public-trick" aria-live="polite">
                         <strong>{observation.currentTrick.length > 0 ? "Current trick" : "Last trick"}:</strong>{" "}
                         {(observation.currentTrick.length > 0 ? observation.currentTrick : observation.lastTrick).map(formatPlayedCard).join(" | ") || "Awaiting the opening lead"}

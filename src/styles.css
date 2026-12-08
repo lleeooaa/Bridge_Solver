@@ -144,6 +144,18 @@
     margin: 24px 0;
 }
 
+.advisor-validation-reveal {
+    margin: 0 0 24px;
+}
+
+.advisor-validation-reveal > h3 {
+    margin: 0 0 12px;
+}
+
+.advisor-validation-reveal .advisor-visible-hands {
+    margin: 0;
+}
+
 .advisor-suit-row {
     display: flex;
     align-items: center;
@@ -169,6 +181,14 @@
     font-size: 12px;
     font-weight: 650;
     cursor: pointer;
+}
+
+.advisor-card-static {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: default;
+    user-select: none;
 }
 
 .advisor-card:focus-visible {
