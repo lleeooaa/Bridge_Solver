@@ -6,7 +6,9 @@ import {
 } from "../bridge";
 import { buildPlayState, getLegalCards } from "../play";
 import exampleDeals from "./exampleDeals.json";
-import { pickRandomExampleDeal, pickRandomValidationDeal, readValidationRecord } from "./validationDataset";
+import {
+    getRemainingValidationHand, pickRandomExampleDeal, pickRandomValidationDeal, readValidationRecord,
+} from "./validationDataset";
 
 const contract: Contract = { level: 1, strain: "no-trump", declarer: "West", doubling: "undoubled" };
 
@@ -89,6 +91,26 @@ describe("local validation dataset picker", () => {
         const picked = await pickRandomExampleDeal(exampleDeals.records, { random: () => 0.99 });
         expect(picked.sample.dealId).toBe(selections[9]?.sample.dealId);
         expect(picked.sample.eligibleDeals).toBe(10);
+    });
+
+    it("reconstructs remaining validation cards from consistent defender plays", async () => {
+        const record = exampleDeals.records[0];
+        if (record === undefined) throw new Error("Missing bundled validation record.");
+        const selection = await readValidationRecord(record, exampleDeals.records.length);
+        const openingLead = selection.sample.openingLead;
+        const remainingHand = getRemainingValidationHand(selection.fullInformation, openingLead.player, [openingLead]);
+        if (remainingHand === null) throw new Error("The recorded opening lead must be held by its leader.");
+        expect(remainingHand[openingLead.card.suit]).not.toContain(openingLead.card.rank);
+        expect(SUITS.reduce((total, suit) => total + remainingHand[suit].length, 0)).toBe(12);
+
+        const impossibleCard = SUITS.flatMap((suit) =>
+            RANKS.filter((rank) => !selection.fullInformation.hands[openingLead.player][suit].includes(rank))
+                .map((rank) => ({ suit, rank })),
+        )[0];
+        if (impossibleCard === undefined) throw new Error("Could not find a card outside the opening leader's hand.");
+        expect(getRemainingValidationHand(selection.fullInformation, openingLead.player, [
+            { player: openingLead.player, card: impossibleCard },
+        ])).toBeNull();
     });
 
     it("verifies and samples complete deals uniformly by unique deal, preserving only public advisor inputs", async () => {

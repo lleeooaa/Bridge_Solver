@@ -84,6 +84,29 @@ export const analyzeAdvisor = async (
         const ess = sum ** 2 / squareSum;
         const threshold = input.contract.level + 6;
         const lowEss = learned && !direct && ess < Math.max(20, samples / 10);
+        const cardOwnershipEstimates = observation.unseenCards.map((card) => {
+            let firstWeight = 0, secondWeight = 0;
+            for (let n = 0; n < samples; n += 1) {
+                const position = positions[n];
+                const weight = weights[n];
+                if (position === undefined || weight === undefined) {
+                    throw new Error("Missing sampled deal or importance weight for card ownership estimate.");
+                }
+                const firstOwns = position.hands[hiddenAllocation.first][card.suit].includes(card.rank);
+                const secondOwns = position.hands[hiddenAllocation.second][card.suit].includes(card.rank);
+                if (firstOwns === secondOwns) {
+                    throw new Error("Each unseen card must be allocated to exactly one defender in every sampled deal.");
+                }
+                if (firstOwns) firstWeight += weight;
+                else secondWeight += weight;
+            }
+            return {
+                card,
+                mostLikelyDefender: firstWeight === secondWeight
+                    ? null : firstWeight > secondWeight ? hiddenAllocation.first : hiddenAllocation.second,
+                probability: Math.max(firstWeight, secondWeight) / sum,
+            };
+        });
         return {
             candidates: cards.map((card, index) => {
                 const values = results[index];
@@ -151,6 +174,7 @@ export const analyzeAdvisor = async (
                 };
             }).sort((left, right) => right.makeProbability - left.makeProbability ||
                 right.expectedTricks - left.expectedTricks || cardKey(left.card).localeCompare(cardKey(right.card))),
+            cardOwnershipEstimates,
             samples, requestedSamples: options.samples, seed: options.seed,
             elapsedMilliseconds: performance.now() - started,
             model: learned ? "learned-joint" : "uniform-hard-constraints",

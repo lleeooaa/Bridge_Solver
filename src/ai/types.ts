@@ -44,6 +44,12 @@ export interface SuitSplitEstimate {
     readonly expectedTricks: number;
 }
 
+export interface CardOwnershipEstimate {
+    readonly card: Card;
+    readonly mostLikelyDefender: Direction | null;
+    readonly probability: number;
+}
+
 export interface CardEstimate {
     readonly card: Card;
     readonly makeProbability: number;
@@ -54,6 +60,7 @@ export interface CardEstimate {
 
 export interface Advice {
     readonly candidates: readonly CardEstimate[];
+    readonly cardOwnershipEstimates: readonly CardOwnershipEstimate[];
     readonly samples: number;
     readonly requestedSamples: number;
     readonly seed: number;

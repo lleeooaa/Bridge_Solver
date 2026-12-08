@@ -1,5 +1,5 @@
 import {
-    DIRECTIONS, RANKS, SUITS, parseHandNotation,
+    DIRECTIONS, RANKS, SUITS, cloneHand, parseHandNotation,
     type Card, type Contract, type Doubling, type Direction, type Hand, type Hands,
     type PlayedCard, type Strain,
 } from "../bridge";
@@ -46,6 +46,18 @@ export interface ValidationSelection {
     readonly sample: ValidationSample;
     readonly fullInformation: ValidationFullInformation;
 }
+
+export const getRemainingValidationHand = (
+    fullInformation: ValidationFullInformation, seat: Direction, history: readonly PlayedCard[],
+): Hand | null => {
+    const hand = cloneHand(fullInformation.hands[seat]);
+    for (const play of history) {
+        if (play.player !== seat) continue;
+        if (!hand[play.card.suit].includes(play.card.rank)) return null;
+        hand[play.card.suit] = hand[play.card.suit].filter((rank) => rank !== play.card.rank);
+    }
+    return hand;
+};
 
 export interface ValidationPickOptions {
     readonly onProgress?: ValidationProgress;

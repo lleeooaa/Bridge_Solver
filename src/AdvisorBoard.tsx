@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import {
     DIRECTIONS, RANKS, SUITS, formatHand, parseHandNotation,
-    type Card, type Contract, type EngineAnalysisSession, type PlayedCard, type SolverInput, type Suit,
+    type Card, type Contract, type EngineAnalysisSession, type Hand, type PlayedCard, type SolverInput, type Suit,
 } from "./bridge";
 import { createAdvisorClient, type AdvisorClient } from "./ai/advisorClient";
 import { buildBeliefFeatures } from "./ai/belief";
 import {
-    pickRandomExampleDeal, pickRandomValidationDeal, type ValidationFullInformation,
-    type ValidationSelection,
+    getRemainingValidationHand, pickRandomExampleDeal, pickRandomValidationDeal,
+    type ValidationFullInformation, type ValidationSelection,
 } from "./ai/validationDataset";
 import {
     createValidationHybridHistory, recordValidationHybridDecision, undoValidationHybridDecision,
@@ -147,6 +147,8 @@ const AdvisorBoard = ({ active }: { active: boolean }) => {
         `${exampleDeals.records.length} bundled example records are ready; choose a folder to use your own dataset.`,
     );
     const [validationBoard, setValidationBoard] = useState<ValidationBoardInfo | null>(null);
+    const [showValidationRemainingCards, setShowValidationRemainingCards] = useState(false);
+    const [splitDiagnosticsOpen, setSplitDiagnosticsOpen] = useState(false);
     const [validationHybridActive, setValidationHybridActive] = useState(false);
     const [validationHybridStatus, setValidationHybridStatus] = useState("");
     const [ddsView, setDdsView] = useState<DdsAdvisorView | null>(null);
@@ -208,6 +210,13 @@ const AdvisorBoard = ({ active }: { active: boolean }) => {
     const controlled = input !== null && observation !== null &&
         isDeclarerSide(observation.playerToMove, input.contract);
     const hasValidationFullInformation = validationBoard !== null && validationFullInformation.current !== null;
+    const fullValidationInformation = validationFullInformation.current;
+    const validationRemainingHands = showValidationRemainingCards && input !== null && fullValidationInformation !== null
+        ? DIRECTIONS.filter((seat) => !isDeclarerSide(seat, input.contract)).map((seat) => ({
+            seat, hand: getRemainingValidationHand(fullValidationInformation, seat, history),
+        }))
+        : [];
+    const validationHistoryConflicts = validationRemainingHands.some(({ hand }) => hand === null);
     const canUndo = validationHybridActive
         ? validationHybridDecisionCheckpoints.current.length > 0
         : history.length > 0;
@@ -461,6 +470,7 @@ const AdvisorBoard = ({ active }: { active: boolean }) => {
             };
             const observed = buildObservation(next);
             setError(null);
+            setShowValidationRemainingCards(false);
             disposeValidationDdsSession();
             setValidationHybridActive(false);
             setValidationHybridStatus("");
@@ -486,6 +496,7 @@ const AdvisorBoard = ({ active }: { active: boolean }) => {
         const files = Array.from(event.currentTarget.files ?? []);
         event.currentTarget.value = "";
         if (files.length === 0) return;
+        setShowValidationRemainingCards(false);
         disposeValidationDdsSession();
         setValidationHybridActive(false);
         setValidationHybridStatus("");
@@ -540,6 +551,7 @@ const AdvisorBoard = ({ active }: { active: boolean }) => {
 
     const pickValidationBoard = async (): Promise<void> => {
         if (validationBusy || validationHybridActive) return;
+        setShowValidationRemainingCards(false);
         disposeValidationDdsSession();
         setValidationHybridStatus("");
         setValidationBusy(true);
@@ -568,6 +580,7 @@ const AdvisorBoard = ({ active }: { active: boolean }) => {
 
     const loadExampleHands = async (): Promise<void> => {
         if (validationBusy || validationHybridActive) return;
+        setShowValidationRemainingCards(false);
         setValidationBusy(true);
         setError(null);
         setValidationStatus("Selecting a bundled example record...");
@@ -763,9 +776,35 @@ const AdvisorBoard = ({ active }: { active: boolean }) => {
                         onClick={() => { void pickValidationBoard(); }}>Pick random validation board</button>
                 </div>
                 <p role="status" aria-live="polite">{validationStatus}</p>
+                <label className="advisor-dds-toggle advisor-validation-reveal-toggle">
+                    <input id="advisor-reveal-remaining-defender-cards" type="checkbox" role="switch"
+                        checked={showValidationRemainingCards} disabled={!hasValidationFullInformation}
+                        aria-controls="advisor-validation-reveal"
+                        onChange={(event) => setShowValidationRemainingCards(event.currentTarget.checked)} />
+                    <span className="advisor-dds-switch" aria-hidden="true" />
+                    <span>Show actual remaining defender cards</span>
+                </label>
+                <p className="advisor-help">
+                    Enabled only after selecting a random validation board; this reveals the deal's remaining hidden cards for comparison.
+                </p>
+                {showValidationRemainingCards && hasValidationFullInformation && input !== null && (
+                    <div className="advisor-public-trick" id="advisor-validation-reveal"
+                        role="region" aria-label="Actual remaining defender cards">
+                        <h3>Actual remaining defender cards</h3>
+                        {validationHistoryConflicts
+                            ? <p role="status">The recorded play conflicts with this validation deal, so its remaining defender cards cannot be shown.</p>
+                            : validationRemainingHands.map(({ seat, hand }) => {
+                                if (hand === null) return null;
+                                const count = SUITS.reduce((total, suit) => total + hand[suit].length, 0);
+                                return <p key={seat} className="advisor-validation-hand">
+                                    <strong>{seat}:</strong> {formatHand(hand)} ({count} cards)
+                                </p>;
+                            })}
+                    </div>
+                )}
                 {validationBoard !== null && <p className="advisor-help">
                     Deal ID: <code>{validationBoard.dealId}</code>. {formatContract(validationBoard.contract)}; opening lead {formatPlayedCard(validationBoard.openingLead)}.
-                    Auction: {validationBoard.auction}. The advisor receives only declarer/dummy hands and public context; all four hands stay separate and are used only by DDS during hybrid defense.
+                    Auction: {validationBoard.auction}. The advisor receives only declarer/dummy hands and public context; actual defender hands stay separate and are shown only when the validation reveal is enabled.
                 </p>}
                 {validationBoard !== null && <p className="advisor-help">
                     Interactive hybrid play starts from the recorded opening lead. You choose cards for declarer/dummy using the model's advice; DDS sees the full deal and automatically chooses every defender card. The model still receives only the two visible hands and public play.
@@ -1055,7 +1094,8 @@ const AdvisorBoard = ({ active }: { active: boolean }) => {
                                 </div>
                             )}
                             {advice !== undefined && (
-                                <details className="advisor-split-diagnostics">
+                                <details className="advisor-split-diagnostics" open={splitDiagnosticsOpen}
+                                    onToggle={(event) => setSplitDiagnosticsOpen(event.currentTarget.open)}>
                                     <summary>Explore DDS estimates by suit split</summary>
                                     <p className="advisor-help">
                                         Choose any suit; the contract's trump is selected by default, or spades for no-trump. Bars show each split's share of analysis weight
@@ -1084,21 +1124,25 @@ const AdvisorBoard = ({ active }: { active: boolean }) => {
                                                 </div>
                                             ))}
                                     </div>
-                                    <div className="advisor-table-scroll">
-                                        <table className="advisor-split-results">
-                                            <caption>{`Conditional ${suitNames[selectedDiagnosticSuit].toLowerCase()} double-dummy outcomes.`}</caption>
-                                            <thead><tr><th>Card</th><th>Defenders' split</th><th>Samples / ESS</th><th>Make estimate</th><th>Expected tricks</th></tr></thead>
-                                            <tbody>{advice.candidates.flatMap((candidate) => candidate.suitSplitEstimates
-                                                .filter((split) => split.suit === selectedDiagnosticSuit)
-                                                .map((split) => (
-                                                <tr key={`${cardKey(candidate.card)}-${split.suit}-${split.firstDefender}-${split.firstSuitCards}-${split.secondSuitCards}`}>
-                                                    <td>{formatCard(candidate.card)}</td><td>{formatSuitSplit(split)}</td>
-                                                    <td>{split.sampleCount} / {split.effectiveSampleSize.toFixed(1)}</td>
-                                                    <td>{percent(split.makeProbability)}</td><td>{split.expectedTricks.toFixed(2)}</td>
-                                                </tr>
-                                            )))}</tbody>
-                                        </table>
-                                    </div>
+                                    <h4>Most likely holder of each unseen card</h4>
+                                    <p className="advisor-help">
+                                        Each estimate uses the same sampled deals and normalized model weights. Card ownership probabilities are marginal and are not independent.
+                                    </p>
+                                    {advice.cardOwnershipEstimates.length === 0
+                                        ? <p className="advisor-help">No unseen defender cards remain.</p>
+                                        : <div className="advisor-table-scroll">
+                                            <table className="advisor-results advisor-card-probabilities">
+                                                <caption>More likely defender for each remaining unseen card.</caption>
+                                                <thead><tr><th>Card</th><th>More likely defender</th><th>Probability</th></tr></thead>
+                                                <tbody>{advice.cardOwnershipEstimates.map((estimate) => (
+                                                    <tr key={cardKey(estimate.card)}>
+                                                        <td>{formatCard(estimate.card)}</td>
+                                                        <td>{estimate.mostLikelyDefender ?? "Even (50/50)"}</td>
+                                                        <td>{percent(estimate.probability)}</td>
+                                                    </tr>
+                                                ))}</tbody>
+                                            </table>
+                                        </div>}
                                 </details>
                             )}
                             <p className="advisor-help">Intervals measure Monte Carlo sampling uncertainty only. {advice?.intervalKind === "importance-asymptotic"

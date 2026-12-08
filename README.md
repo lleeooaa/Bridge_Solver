@@ -25,6 +25,12 @@ conditional make/trick estimates without changing the overall ranking. These
 are still double-dummy diagnostics: DDS sees each sampled full deal when
 evaluating a candidate.
 
+The expanded panel also shows each remaining unseen card's more likely
+defender and marginal probability from the sampled deals. On a randomly
+selected validation board, **Show actual remaining defender cards** can reveal
+the current hidden hands for comparison; it is disabled for manually entered
+hands.
+
 Learned-model bundles may optionally include a checksum-verified `stepDecoder.onnx`.
 When present, the advisor samples legal hidden deals directly from the model and
 uses equal weights; older bundles continue to use a uniform proposal with

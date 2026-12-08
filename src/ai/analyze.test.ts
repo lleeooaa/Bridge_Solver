@@ -33,7 +33,7 @@ describe("single-dummy Monte Carlo aggregation", () => {
             "23456789TJQKA".indexOf(keyCard.rank);
         const evaluated: Array<{
             splits: Array<{ suit: Suit; firstSuitCards: number; secondSuitCards: number }>;
-            weight: number; tricks: number;
+            weight: number; tricks: number; firstOwnsKeyCard: boolean;
         }> = [];
         const manifest = { schema: BELIEF_MODEL_SCHEMA, id: "joint-test", version: "1",
             featureSchema: BELIEF_FEATURE_SCHEMA, outputSchema: BELIEF_OUTPUT_SCHEMA } satisfies BeliefModel["manifest"];
@@ -46,16 +46,15 @@ describe("single-dummy Monte Carlo aggregation", () => {
         const engine: DdsEngine = {
             dispose: () => {},
             evaluate: async (state) => {
-                const hasKeyCard = state.hands[hidden.first][keyCard.suit].includes(keyCard.rank);
-                const tricks = hasKeyCard ? 9 : 8;
+                const firstOwnsKeyCard = state.hands[hidden.first][keyCard.suit].includes(keyCard.rank);
+                const tricks = firstOwnsKeyCard ? 9 : 8;
                 evaluated.push({
                     splits: SUITS.map((suit) => ({
                         suit,
                         firstSuitCards: state.hands[hidden.first][suit].length,
                         secondSuitCards: state.hands[hidden.second][suit].length,
                     })),
-                    weight: hasKeyCard ? 9 : 1,
-                    tricks,
+                    weight: firstOwnsKeyCard ? 9 : 1, tricks, firstOwnsKeyCard,
                 });
                 return getLegalCards(state).map((card) => ({ card, declarerTricks: tricks }));
             },
@@ -68,12 +67,20 @@ describe("single-dummy Monte Carlo aggregation", () => {
         if (firstCandidate === undefined) throw new Error("Missing test candidate.");
         const totalWeight = evaluated.reduce((total, sample) => total + sample.weight, 0);
         const squareWeight = evaluated.reduce((total, sample) => total + sample.weight ** 2, 0);
+        const firstOwnerWeight = evaluated.reduce((total, sample) =>
+            total + (sample.firstOwnsKeyCard ? sample.weight : 0), 0);
+        const firstOwnerProbability = firstOwnerWeight / totalWeight;
         const weightedMakes = evaluated.reduce((total, sample) =>
             total + sample.weight * Number(sample.tricks >= input.contract.level + 6), 0);
         const weightedTricks = evaluated.reduce((total, sample) => total + sample.weight * sample.tricks, 0);
         expect(advice.effectiveSampleSize).toBeCloseTo(totalWeight ** 2 / squareWeight);
         expect(firstCandidate.makeProbability).toBeCloseTo(weightedMakes / totalWeight);
         expect(firstCandidate.expectedTricks).toBeCloseTo(weightedTricks / totalWeight);
+        const ownership = advice.cardOwnershipEstimates.find((estimate) => cardKey(estimate.card) === cardKey(keyCard));
+        if (ownership === undefined) throw new Error("Missing card ownership estimate.");
+        expect(ownership.mostLikelyDefender).toBe(firstOwnerProbability === 0.5
+            ? null : firstOwnerProbability > 0.5 ? hidden.first : hidden.second);
+        expect(ownership.probability).toBeCloseTo(Math.max(firstOwnerProbability, 1 - firstOwnerProbability));
         expect(evaluated.some((sample) => sample.weight === 1)).toBe(true);
         expect(evaluated.some((sample) => sample.weight === 9)).toBe(true);
         expect(firstCandidate.makeProbability).not.toBeCloseTo(
@@ -194,6 +201,10 @@ describe("single-dummy Monte Carlo aggregation", () => {
         expect(advice.warning).toBeUndefined();
         expect(advice.candidates[0]?.makeProbability).toBe(worldsWithKeyCard / validWorlds.length);
         expect(advice.candidates[0]?.expectedTricks).toBe(8 + worldsWithKeyCard / validWorlds.length);
+        const ownership = advice.cardOwnershipEstimates.find((estimate) => cardKey(estimate.card) === cardKey(keyCard));
+        expect(ownership?.probability).toBeCloseTo(Math.max(
+            worldsWithKeyCard / validWorlds.length, 1 - worldsWithKeyCard / validWorlds.length,
+        ));
     });
     it("uses the same worlds for all cards and reports progress only after complete evaluations", async () => {
         const { input, deal } = fixture();
