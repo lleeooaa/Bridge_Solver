@@ -251,7 +251,7 @@ test("iPhone Chrome uses the low-memory runtime for DDS suggestions", async ({ p
     });
     await expect(ddsToggle).toBeEnabled();
     await expect(ddsToggle).not.toBeChecked();
-    await page.locator(".advisor-dds-toggle").click();
+    await page.locator(".advisor-dds-comparison .advisor-dds-toggle").click();
     await expect(ddsToggle).toBeChecked();
     await expect(page.locator(".advisor-dds-status")).toContainText("DDS-optimal card");
     await expect(page.locator(".advisor-error")).toHaveCount(0);
