@@ -22,8 +22,9 @@ import { buildObservation, getDummy, getObservedPlayableCards } from "./ai/obser
 import type { Advice, AdvisorInput, SuitSplitEstimate } from "./ai/types";
 import { createBrowserDdsEngine, getDdsRuntimeUrl } from "./dds/browser";
 import { cardKey } from "./dds/engine";
+import { chooseHumanLikeDefensiveCard } from "./dds/defensePolicy";
 import { createDdsAnalysisSession } from "./dds/session";
-import { getTrickWinner, isDeclarerSide } from "./play";
+import { buildPlayState, getTrickWinner, isDeclarerSide } from "./play";
 import { formatCard, formatContract, formatPlayedCard } from "./solverText";
 
 const strains = [...SUITS, "no-trump"] as const;
@@ -399,7 +400,9 @@ const AdvisorBoard = ({ active }: { active: boolean }) => {
         if (!active || !validationHybridActive || input === null || observation === null ||
             observation.isComplete || controlled) return;
         const current = validationDdsSession.current;
-        if (current === null || validationBoard === null || current.dealId !== validationBoard.dealId) {
+        const fullInformation = validationFullInformation.current;
+        if (current === null || fullInformation === null || validationBoard === null ||
+            current.dealId !== validationBoard.dealId) {
             const message = "The full-information DDS session is unavailable for this validation deal. Stop and start interactive hybrid play again.";
             setError(message);
             setValidationHybridStatus(`Hybrid play stopped: ${message}`);
@@ -414,7 +417,11 @@ const AdvisorBoard = ({ active }: { active: boolean }) => {
         setValidationHybridStatus(`Full-information DDS is choosing ${player}'s defensive card...`);
         void current.analysis.analyze(history, controller.signal).then((result) => {
             if (controller.signal.aborted) return;
-            const card = result.recommendedCards[0];
+            const state = buildPlayState({ hands: fullInformation.hands, contract: input.contract }, history);
+            if (state.playerToMove !== player) {
+                throw new Error("The recorded play does not match the DDS defender turn.");
+            }
+            const card = chooseHumanLikeDefensiveCard(state, input.contract, result.recommendedCards);
             if (card === undefined) throw new Error("DDS did not provide an optimal defensive card.");
             const played: PlayedCard = { player, card };
             const next = [...history, played];
