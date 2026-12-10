@@ -16,6 +16,10 @@ const compareByCost = (
 const lowestCard = (cards: readonly Card[], contract: Readonly<Contract>): Card | undefined =>
     [...cards].sort((left, right) => compareByCost(left, right, contract))[0];
 
+const lowestCardByRankThenSuit = (cards: readonly Card[]): Card | undefined =>
+    [...cards].sort((left, right) =>
+        rankValue(left) - rankValue(right) || SUITS.indexOf(left.suit) - SUITS.indexOf(right.suit))[0];
+
 const partnerOf = (player: Direction): Direction => {
     const index = DIRECTIONS.indexOf(player);
     const partner = DIRECTIONS[(index + 2) % DIRECTIONS.length];
@@ -72,23 +76,13 @@ export const chooseHumanLikeDefensiveCard = (
     const lead = state.currentTrick[0];
     if (lead === undefined) return suitContinuation ?? firstRecommendation;
 
+    if (state.hands[state.playerToMove][lead.card.suit].length === 0) {
+        return lowestCardByRankThenSuit(optimalCards) ?? suitContinuation ?? firstRecommendation;
+    }
+
     const partner = partnerOf(state.playerToMove);
     const winner = getCurrentWinner(state.currentTrick, contract);
     const ledSuit = lead.card.suit;
-    const ownLedSuit = state.hands[state.playerToMove][ledSuit];
-
-    if (state.currentTrick.length > 1 && lead.player === partner && winner?.player === partner &&
-        rankValue(lead.card) >= RANKS.indexOf("J") && ownLedSuit.length > 1) {
-        const unblocker = optimalCards
-            .filter((card) =>
-                card.suit === ledSuit &&
-                rankValue(card) >= RANKS.indexOf("J") &&
-                !cardBeats(card, winner.card, ledSuit, contract) &&
-                optimalCards.some((other) =>
-                    other.suit === ledSuit && rankValue(other) < rankValue(card)))
-            .sort((left, right) => rankValue(right) - rankValue(left))[0];
-        if (unblocker !== undefined) return unblocker;
-    }
 
     if (state.currentTrick.length === 1 && isDeclarerSide(lead.player, contract)) {
         const secondHandLow = lowestCard(
@@ -108,10 +102,7 @@ export const chooseHumanLikeDefensiveCard = (
         }
 
         if (winner.player === partner) {
-            const cardsThatDoNotOvertake = optimalCards.filter((card) =>
-                !cardBeats(card, winner.card, ledSuit, contract));
-            const underplay = lowestCard(cardsThatDoNotOvertake, contract);
-            if (underplay !== undefined) return underplay;
+            return lowestCard(optimalCards, contract) ?? suitContinuation ?? firstRecommendation;
         }
     }
 

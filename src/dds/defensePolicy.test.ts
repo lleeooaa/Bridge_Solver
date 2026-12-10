@@ -31,8 +31,12 @@ const card = (rank: Rank, suit: Suit = "spades"): Card => ({ suit, rank });
 const play = (player: Direction, rank: Rank, suit: Suit = "spades"): PlayedCard =>
     ({ player, card: card(rank, suit) });
 
-const choose = (state: PlayState, recommendedCards: readonly Card[]): Card | undefined => {
-    const selected = chooseHumanLikeDefensiveCard(state, contract, recommendedCards);
+const choose = (
+    state: PlayState,
+    recommendedCards: readonly Card[],
+    activeContract: Contract = contract,
+): Card | undefined => {
+    const selected = chooseHumanLikeDefensiveCard(state, activeContract, recommendedCards);
     if (selected !== undefined) {
         expect(recommendedCards).toContainEqual(selected);
         expect(getLegalCards(state)).toContainEqual(selected);
@@ -41,9 +45,51 @@ const choose = (state: PlayState, recommendedCards: readonly Card[]): Card | und
 };
 
 describe("human-like DDS defensive tie-breaks", () => {
-    it("plays low in second hand when the declarer leads", () => {
+    it("plays the lowest DDS recommendation in second hand when the declarer leads", () => {
         const state = position("West", [play("South", "A")], { spades: ["Q", "6"] });
         expect(choose(state, [card("Q"), card("6")])).toEqual(card("6"));
+        expect(choose(state, [card("Q")])).toEqual(card("Q"));
+    });
+
+    it("chooses the lowest recommended card when void in any defensive position", () => {
+        const heartsContract: Contract = { ...contract, strain: "hearts" };
+        const voidHand: Partial<Record<Suit, readonly Rank[]>> = {
+            hearts: ["2"],
+            diamonds: ["3"],
+        };
+        const recommendations = [card("3", "diamonds"), card("2", "hearts")];
+
+        const secondHand = position("West", [play("South", "A")], voidHand);
+        expect(choose(secondHand, recommendations, heartsContract)).toEqual(card("2", "hearts"));
+
+        const thirdHand = position(
+            "East",
+            [play("West", "A"), play("North", "2")],
+            voidHand,
+        );
+        expect(choose(thirdHand, recommendations, heartsContract)).toEqual(card("2", "hearts"));
+
+        const fourthHand = position(
+            "East",
+            [play("South", "A"), play("West", "4", "hearts"), play("North", "2")],
+            voidHand,
+        );
+        expect(choose(fourthHand, recommendations, heartsContract)).toEqual(card("2", "hearts"));
+    });
+
+    it("breaks equal-rank void-card ties by suit order", () => {
+        const state = position(
+            "East",
+            [play("West", "A", "diamonds"), play("North", "2", "diamonds")],
+            { spades: ["4"], hearts: ["4"], clubs: ["4"] },
+        );
+        const recommendations = [
+            card("4", "clubs"),
+            card("4", "hearts"),
+            card("4", "spades"),
+        ];
+
+        expect(choose(state, recommendations)).toEqual(card("4", "spades"));
     });
 
     it("uses the cheapest optimal card when a defender needs to win", () => {
@@ -51,21 +97,14 @@ describe("human-like DDS defensive tie-breaks", () => {
         expect(choose(state, [card("A"), card("K")])).toEqual(card("K"));
     });
 
-    it("does not overtake a partner who is already winning when a tied underplay exists", () => {
+    it("plays low when partner is already winning", () => {
         const state = position("East", [play("West", "Q"), play("North", "2")], { spades: ["K", "6"] });
         expect(choose(state, [card("K"), card("6")])).toEqual(card("6"));
     });
 
-    it("unblocks a tied honor under partner's winning honor using public play only", () => {
-        const state = position("East", [play("West", "A"), play("North", "2")], { spades: ["K", "6"] });
-        const recommendations = [card("K"), card("6")];
-
-        expect(choose(state, recommendations)).toEqual(card("K"));
-
-        state.hands.West.spades = ["Q", "J"];
-        expect(choose(state, recommendations)).toEqual(card("K"));
-        state.hands.West.spades = [];
-        expect(choose(state, recommendations)).toEqual(card("K"));
+    it("chooses the lowest recommendation even if every option overtakes partner", () => {
+        const state = position("East", [play("West", "Q"), play("North", "2")], { spades: ["A", "K"] });
+        expect(choose(state, [card("A"), card("K")])).toEqual(card("K"));
     });
 
     it("plays low when the current winning card cannot be beaten", () => {
@@ -93,7 +132,8 @@ describe("human-like DDS defensive tie-breaks", () => {
 
     it("preserves the first DDS recommendation on declarer-side turns", () => {
         const state = position("North", [play("East", "3")], { spades: ["K", "6"] });
-        expect(chooseHumanLikeDefensiveCard(state, contract, [card("K"), card("6")])).toEqual(card("K"));
+        expect(chooseHumanLikeDefensiveCard(state, contract, [card("K"), card("6")]))
+            .toEqual(card("K"));
     });
 
     it("ignores recommendations that are not legal in the current hand", () => {
