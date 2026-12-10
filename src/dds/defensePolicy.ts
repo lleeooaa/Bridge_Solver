@@ -3,6 +3,9 @@ import { getLegalCards, isDeclarerSide, type PlayState } from "../play";
 
 const cardKey = (card: Card): string => `${card.suit}:${card.rank}`;
 const rankValue = (card: Card): number => RANKS.indexOf(card.rank);
+const isHonor = (card: Card): boolean => rankValue(card) >= RANKS.indexOf("T");
+const isHighHonorLead = (card: Card): boolean => rankValue(card) >= RANKS.indexOf("J");
+const isSpotCard = (card: Card): boolean => rankValue(card) < RANKS.indexOf("T");
 const isTrump = (card: Card, contract: Readonly<Contract>): boolean =>
     contract.strain !== "no-trump" && card.suit === contract.strain;
 
@@ -19,6 +22,10 @@ const lowestCard = (cards: readonly Card[], contract: Readonly<Contract>): Card 
 const lowestCardByRankThenSuit = (cards: readonly Card[]): Card | undefined =>
     [...cards].sort((left, right) =>
         rankValue(left) - rankValue(right) || SUITS.indexOf(left.suit) - SUITS.indexOf(right.suit))[0];
+
+const highestCardByRankThenSuit = (cards: readonly Card[]): Card | undefined =>
+    [...cards].sort((left, right) =>
+        rankValue(right) - rankValue(left) || SUITS.indexOf(left.suit) - SUITS.indexOf(right.suit))[0];
 
 const partnerOf = (player: Direction): Direction => {
     const index = DIRECTIONS.indexOf(player);
@@ -102,6 +109,26 @@ export const chooseHumanLikeDefensiveCard = (
         }
 
         if (winner.player === partner) {
+            const secondHandPlay = state.currentTrick[1];
+            const isThirdHandAfterLowPlay =
+                state.currentTrick.length === 2 &&
+                lead.player === partner &&
+                secondHandPlay !== undefined &&
+                !isHonor(secondHandPlay.card);
+
+            if (isThirdHandAfterLowPlay && isHighHonorLead(lead.card)) {
+                return lowestCard(optimalCards, contract) ?? suitContinuation ?? firstRecommendation;
+            }
+
+            if (isThirdHandAfterLowPlay && isSpotCard(lead.card)) {
+                const recommendedHonors = optimalCards.filter((card) =>
+                    card.suit === ledSuit &&
+                    isHonor(card) &&
+                    cardBeats(card, winner.card, ledSuit, contract));
+                const thirdHandHigh = highestCardByRankThenSuit(recommendedHonors);
+                if (thirdHandHigh !== undefined) return thirdHandHigh;
+            }
+
             return lowestCard(optimalCards, contract) ?? suitContinuation ?? firstRecommendation;
         }
     }

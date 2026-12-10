@@ -102,6 +102,15 @@ describe("human-like DDS defensive tie-breaks", () => {
         expect(choose(state, [card("K"), card("6")])).toEqual(card("6"));
     });
 
+    it("uses the highest recommended honor after a spot lead and a low second-hand play", () => {
+        const state = position(
+            "East",
+            [play("West", "5"), play("North", "2")],
+            { spades: ["K", "Q", "6"] },
+        );
+        expect(choose(state, [card("K"), card("Q"), card("6")])).toEqual(card("K"));
+    });
+
     it("chooses the lowest recommendation even if every option overtakes partner", () => {
         const state = position("East", [play("West", "Q"), play("North", "2")], { spades: ["A", "K"] });
         expect(choose(state, [card("A"), card("K")])).toEqual(card("K"));
