@@ -341,6 +341,78 @@
     white-space: nowrap;
 }
 
+.advisor-card-probability-legend {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    max-width: 260px;
+    margin: 4px 0 8px;
+    color: #52665a;
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+}
+
+.advisor-card-probability-gradient {
+    height: 12px;
+    flex: 1;
+    border: 1px solid rgb(29 43 39 / 15%);
+    border-radius: 6px;
+    background: linear-gradient(90deg, hsl(215 68% 96%), hsl(215 68% 46%));
+}
+
+.advisor-card-probabilities {
+    width: 740px;
+    min-width: 740px;
+    border-collapse: separate;
+    border-spacing: 3px 4px;
+    table-layout: fixed;
+    text-align: center;
+    font-size: 11px;
+}
+
+.advisor-card-probabilities th:first-child {
+    width: 76px;
+    text-align: left;
+}
+
+.advisor-card-probabilities thead th:not(:first-child) {
+    padding: 8px 2px;
+    text-align: center;
+}
+
+.advisor-card-probabilities tbody th[scope="row"] {
+    padding: 7px 4px 7px 8px;
+    font-size: 11px;
+}
+
+.advisor-card-probabilities td {
+    padding: 5px 2px;
+    border: 0;
+    border-radius: 4px;
+    text-align: center;
+    white-space: normal;
+}
+
+.advisor-card-probability-estimate span {
+    display: block;
+}
+
+.advisor-card-probability-holder {
+    font-size: 10px;
+    line-height: 1.15;
+}
+
+.advisor-card-probability-value {
+    font-size: 10px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+}
+
+.advisor-card-probability-known {
+    background: #f0f2f1;
+    color: var(--muted);
+}
+
 .advisor-split-diagnostics {
     margin-top: 16px;
 }

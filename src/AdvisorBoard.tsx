@@ -31,6 +31,14 @@ const strains = [...SUITS, "no-trump"] as const;
 const doublingOptions = ["undoubled", "doubled", "redoubled"] as const;
 const messageFor = (error: unknown): string => error instanceof Error ? error.message : "Advisor failed.";
 const percent = (value: number): string => `${(value * 100).toFixed(1)}%`;
+const ownershipHeatmapStyle = (probability: number) => {
+    const intensity = Math.max(0, Math.min(1, (probability - 0.5) * 2));
+    const lightness = 96 - intensity * 50;
+    return {
+        backgroundColor: `hsl(215 68% ${lightness}%)`,
+        color: intensity >= 0.9 ? "#fff" : "#08110e",
+    };
+};
 const suitNames: Record<Suit, string> = {
     spades: "Spades", hearts: "Hearts", diamonds: "Diamonds", clubs: "Clubs",
 };
@@ -231,6 +239,9 @@ const AdvisorBoard = ({ active }: { active: boolean }) => {
         candidate.makeProbability === top?.makeProbability && candidate.expectedTricks === top.expectedTricks)
         .map((candidate) => cardKey(candidate.card)));
     const ddsRecommended = new Set(currentDdsView?.recommendedCards.map(cardKey) ?? []);
+    const cardOwnershipByKey = new Map(
+        advice?.cardOwnershipEstimates.map((estimate) => [cardKey(estimate.card), estimate] as const) ?? [],
+    );
 
     const requestDdsSuggestion = useCallback((): void => {
         if (input === null || validationBoard === null || !controlled || observation?.isComplete !== false) return;
@@ -1146,21 +1157,60 @@ const AdvisorBoard = ({ active }: { active: boolean }) => {
                                     </div>
                                     <h4>Most likely holder of each unseen card</h4>
                                     <p className="advisor-help">
-                                        Each estimate uses the same sampled deals and normalized model weights. Card ownership probabilities are marginal and are not independent.
+                                        Each cell shows the more likely defender (or an even split) and the probability. Lighter shading is 50%; darker shading is 100%.
+                                        A dash marks a visible or already-played card. Estimates use the same normalized sample weights and are marginal, not independent.
                                     </p>
+                                    <div className="advisor-card-probability-legend" role="img"
+                                        aria-label="Heatmap probability scale from 50 percent, light, to 100 percent, dark">
+                                        <span>50%</span><span className="advisor-card-probability-gradient" />
+                                        <span>100%</span>
+                                    </div>
                                     {advice.cardOwnershipEstimates.length === 0
                                         ? <p className="advisor-help">No unseen defender cards remain.</p>
                                         : <div className="advisor-table-scroll">
                                             <table className="advisor-results advisor-card-probabilities">
-                                                <caption>More likely defender for each remaining unseen card.</caption>
-                                                <thead><tr><th>Card</th><th>More likely defender</th><th>Probability</th></tr></thead>
-                                                <tbody>{advice.cardOwnershipEstimates.map((estimate) => (
-                                                    <tr key={cardKey(estimate.card)}>
-                                                        <td>{formatCard(estimate.card)}</td>
-                                                        <td>{estimate.mostLikelyDefender ?? "Even (50/50)"}</td>
-                                                        <td>{percent(estimate.probability)}</td>
+                                                <caption>More likely defender and ownership probability for each remaining unseen card.</caption>
+                                                <thead>
+                                                    <tr>
+                                                        <th scope="col">Suit</th>
+                                                        {[...RANKS].reverse().map((rank) => (
+                                                            <th key={rank} scope="col">{rank === "T" ? "10" : rank}</th>
+                                                        ))}
                                                     </tr>
-                                                ))}</tbody>
+                                                </thead>
+                                                <tbody>
+                                                    {SUITS.map((suit) => (
+                                                        <tr key={suit}>
+                                                            <th scope="row">{suitNames[suit]}</th>
+                                                            {[...RANKS].reverse().map((rank) => {
+                                                                const card = { suit, rank };
+                                                                const estimate = cardOwnershipByKey.get(cardKey(card));
+                                                                if (estimate === undefined) {
+                                                                    return (
+                                                                        <td key={rank} className="advisor-card-probability-known"
+                                                                            aria-label={`${formatCard(card)} is visible or played; no ownership estimate.`}>
+                                                                            —
+                                                                        </td>
+                                                                    );
+                                                                }
+                                                                const holder = estimate.mostLikelyDefender ?? "Even";
+                                                                const probability = percent(estimate.probability);
+                                                                const holderDescription = estimate.mostLikelyDefender === null
+                                                                    ? "evenly likely to belong to either defender"
+                                                                    : `more likely held by ${estimate.mostLikelyDefender}`;
+                                                                return (
+                                                                    <td key={rank} className="advisor-card-probability-estimate"
+                                                                        style={ownershipHeatmapStyle(estimate.probability)}
+                                                                        aria-label={`${formatCard(card)}: ${holderDescription}, ${probability}.`}
+                                                                        title={`${formatCard(card)}: ${holderDescription}, ${probability}.`}>
+                                                                        <span className="advisor-card-probability-holder">{holder}</span>
+                                                                        <span className="advisor-card-probability-value">{probability}</span>
+                                                                    </td>
+                                                                );
+                                                            })}
+                                                        </tr>
+                                                    ))}
+                                                </tbody>
                                             </table>
                                         </div>}
                                 </details>

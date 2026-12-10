@@ -81,8 +81,16 @@ test("learned advisor loads the bundled mixed-system model and explicitly switch
     await expect(suitSelect.locator("option")).toHaveCount(4);
     await expect(suitSelect).toHaveValue("spades");
     const cardProbabilities = splitDetails.locator(".advisor-card-probabilities");
-    await expect(cardProbabilities.locator("tbody tr")).toHaveCount(25);
+    await expect(cardProbabilities.locator("thead th")).toHaveCount(14);
+    await expect(cardProbabilities.locator("tbody tr")).toHaveCount(4);
+    await expect(cardProbabilities.locator("tbody tr td")).toHaveCount(52);
+    await expect(cardProbabilities.locator(".advisor-card-probability-estimate")).toHaveCount(25);
+    await expect(cardProbabilities.locator(".advisor-card-probability-known")).toHaveCount(27);
     await expect(cardProbabilities.locator("caption")).toContainText("remaining unseen card");
+    await expect(splitDetails.locator(".advisor-card-probability-legend"))
+        .toHaveAttribute("aria-label", /50 percent.*100 percent/);
+    await expect(cardProbabilities.locator(".advisor-card-probability-estimate").first())
+        .toHaveAttribute("style", /background-color/);
     await expect(splitDetails.locator(".advisor-split-results")).toHaveCount(0);
     await suitSelect.selectOption("hearts");
     await expect(splitDetails.getByRole("list", { name: "Hearts split distribution" })).toBeVisible();
