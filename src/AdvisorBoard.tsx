@@ -657,8 +657,8 @@ const AdvisorBoard = ({ active }: { active: boolean }) => {
         setValidationStatus(`Reading and indexing ${files.length.toLocaleString()} local files...`);
         try {
             const index = await createValidationDatasetIndex(files);
-            setValidationStatus(`Indexed ${index.options.length.toLocaleString()} eligible unique deals. ` +
-                "Choose a board or pick one at random.");
+            setValidationStatus(`Selected ${files.length.toLocaleString()} local files; indexed ` +
+                `${index.options.length.toLocaleString()} eligible unique deals. Choose a board or pick one at random.`);
         } catch (failure: unknown) {
             const message = messageFor(failure);
             setError(message);
@@ -1451,7 +1451,9 @@ const AdvisorBoard = ({ active }: { active: boolean }) => {
                                 <label htmlFor="advisor-belief-model">Belief model
                                     <select id="advisor-belief-model" value={beliefMode} onChange={(event) => {
                                         if (event.target.value === "uniform" || event.target.value === "learned") {
-                                            setBeliefMode(event.target.value); setPaused(false);
+                                            setBeliefMode(event.target.value);
+                                            setPaused(false);
+                                            setSplitDiagnosticsOpen(false);
                                         }
                                     }}>
                                         <option value="uniform">Uniform hard constraints</option>
