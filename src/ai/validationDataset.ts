@@ -6,7 +6,7 @@ import {
 import { buildPlayState, nextPlayer } from "../play";
 import {
     createAdvisorContext, normalizeAdvisorContext, parseAuction, VULNERABILITIES,
-    type AdvisorContext,
+    type AdvisorContext, type Vulnerability,
 } from "./context";
 
 const DATASET_SCHEMA = "bridge-human-play-dataset/v2";
@@ -48,12 +48,22 @@ export interface ValidationSelection {
 }
 
 export interface ValidationDealOption {
+    readonly recordId: string;
     readonly dealId: string;
     readonly contract: Contract;
+    readonly dealer: Direction;
+    readonly vulnerability: Vulnerability;
+    readonly auction: readonly string[];
+    readonly openingLead: PlayedCard;
 }
 
 export interface ValidationDealIndex {
     readonly options: readonly ValidationDealOption[];
+    readonly eligibleDeals: number;
+}
+
+export interface IndexedValidationSelection extends ValidationSelection {
+    readonly recordId: string;
 }
 
 interface ValidationDealLocation {
@@ -65,6 +75,7 @@ interface ValidationDealLocation {
 }
 
 const validationDealLocations = new WeakMap<ValidationDealIndex, ReadonlyMap<string, ValidationDealLocation>>();
+const validationDealOptionsByDeal = new WeakMap<ValidationDealIndex, ReadonlyMap<string, readonly ValidationDealOption[]>>();
 
 export const getRemainingValidationHand = (
     fullInformation: ValidationFullInformation, seat: Direction, history: readonly PlayedCard[],
@@ -422,6 +433,23 @@ const readSelectedRecord = async (
     };
 };
 
+const readOpeningLead = (
+    record: Record<string, unknown>,
+    contract: Readonly<Contract>,
+    label: string,
+): PlayedCard => {
+    const plays = record.plays;
+    const first = Array.isArray(plays) ? plays[0] : undefined;
+    if (!isRecord(first)) throw new Error(`${label} has no valid opening lead.`);
+    const player = DIRECTIONS.find((seat) => seat === first.player);
+    if (player === undefined) throw new Error(`${label} has an invalid opening leader.`);
+    const openingLead = { player, card: cardFromId(first.card, `${label} opening lead`) };
+    if (player !== nextPlayer(contract.declarer)) {
+        throw new Error(`${label} has an opening lead from the wrong player.`);
+    }
+    return openingLead;
+};
+
 const parsePlayRecord = (line: string, fileName: string, lineNumber: number): Record<string, unknown> => {
     let value: unknown;
     try {
@@ -457,8 +485,11 @@ export const indexValidationDeals = async (
 ): Promise<ValidationDealIndex> => {
     const onProgress = options.onProgress ?? (() => undefined);
     const shards = await readDatasetShards(files);
-    const seenDealKeys = new Set<string>();
+    const seenBoardKeys = new Set<string>();
     const locations = new Map<string, ValidationDealLocation>();
+    const dealIdByDealKey = new Map<string, string>();
+    const dealKeyByDealId = new Map<string, string>();
+    const optionsByDealId = new Map<string, ValidationDealOption[]>();
     const dealOptions: ValidationDealOption[] = [];
     let recordsScanned = 0;
 
@@ -485,30 +516,61 @@ export const indexValidationDeals = async (
             if (record.claim === null && Array.isArray(record.plays) && record.plays.length === 52) {
                 const numericHands = readNumericHands(record.hands, `${shard.name} line ${lineNumber}`);
                 const dealKey = canonicalDealKey(numericHands);
-                if (!seenDealKeys.has(dealKey)) {
-                    if (!Array.isArray(record.auction) || record.auction.length < 1 || record.auction.length > 319) {
-                        throw new Error(`${shard.name} line ${lineNumber} has an invalid auction.`);
+                if (!Array.isArray(record.auction) || record.auction.length < 1 || record.auction.length > 319) {
+                    throw new Error(`${shard.name} line ${lineNumber} has an invalid auction.`);
+                }
+                const dealer = DIRECTIONS.find((seat) => seat === record.dealer);
+                if (dealer === undefined) throw new Error(`${shard.name} line ${lineNumber} has an invalid dealer.`);
+                const vulnerability = VULNERABILITIES.find((entry) => entry === record.vulnerability);
+                if (vulnerability === undefined) {
+                    throw new Error(`${shard.name} line ${lineNumber} has invalid vulnerability.`);
+                }
+                const auctionCalls = record.auction.map((call, index) => {
+                    if (typeof call !== "string") {
+                        throw new Error(`${shard.name} line ${lineNumber} auction call ${index + 1} is not text.`);
                     }
-                    const dealer = DIRECTIONS.find((seat) => seat === record.dealer);
-                    if (dealer === undefined) throw new Error(`${shard.name} line ${lineNumber} has an invalid dealer.`);
-                    const auctionCalls = record.auction.map((call, index) => {
-                        if (typeof call !== "string") {
-                            throw new Error(`${shard.name} line ${lineNumber} auction call ${index + 1} is not text.`);
+                    return call;
+                });
+                const contract = deriveContract(parseAuction(auctionCalls.join(" "), dealer));
+                const openingLead = readOpeningLead(record, contract, `${shard.name} line ${lineNumber}`);
+                const orientedDealKey = JSON.stringify(DIRECTIONS.map((seat) =>
+                    [...numericHands[seat]].sort((left, right) => left - right)));
+                const openingLeadCardId =
+                    SUITS.indexOf(openingLead.card.suit) * 13 + RANKS.indexOf(openingLead.card.rank);
+                const boardKey = JSON.stringify([
+                    orientedDealKey, dealer, vulnerability, auctionCalls,
+                    openingLead.player, openingLeadCardId,
+                ]);
+
+                if (!seenBoardKeys.has(boardKey)) {
+                    let dealId = dealIdByDealKey.get(dealKey);
+                    if (dealId === undefined) {
+                        dealId = await sha256Hex(new TextEncoder().encode(dealKey));
+                        const existingDealKey = dealKeyByDealId.get(dealId);
+                        if (existingDealKey !== undefined && existingDealKey !== dealKey) {
+                            throw new Error("The validation dataset contains a deal ID hash collision.");
                         }
-                        return call;
-                    });
-                    const contract = deriveContract(parseAuction(auctionCalls.join(" "), dealer));
-                    const dealId = await sha256Hex(new TextEncoder().encode(dealKey));
-                    if (locations.has(dealId)) throw new Error("The validation dataset contains a deal ID hash collision.");
-                    seenDealKeys.add(dealKey);
-                    dealOptions.push({ dealId, contract });
-                    locations.set(dealId, { shard, lineNumber, lineStart, lineEnd, dealKey });
+                        dealIdByDealKey.set(dealKey, dealId);
+                        dealKeyByDealId.set(dealId, dealKey);
+                    }
+                    const recordId = `${shard.name}:${lineNumber}`;
+                    const option: ValidationDealOption = {
+                        recordId, dealId, contract, dealer, vulnerability,
+                        auction: auctionCalls, openingLead,
+                    };
+                    seenBoardKeys.add(boardKey);
+                    dealOptions.push(option);
+                    locations.set(recordId, { shard, lineNumber, lineStart, lineEnd, dealKey });
+                    const groupedOptions = optionsByDealId.get(dealId) ?? [];
+                    groupedOptions.push(option);
+                    optionsByDealId.set(dealId, groupedOptions);
                 }
             }
 
             recordsScanned += 1;
             if (recordsScanned % 5000 === 0) {
-                onProgress(`Indexed ${recordsScanned.toLocaleString()} records; ${dealOptions.length.toLocaleString()} eligible unique deals.`);
+                onProgress(`Indexed ${recordsScanned.toLocaleString()} records; ${dealOptions.length.toLocaleString()} selectable boards ` +
+                    `across ${dealIdByDealKey.size.toLocaleString()} eligible unique deals.`);
                 await new Promise<void>((resolve) => setTimeout(resolve, 0));
             }
         }
@@ -522,27 +584,61 @@ export const indexValidationDeals = async (
         DIRECTIONS.indexOf(left.contract.declarer) - DIRECTIONS.indexOf(right.contract.declarer) ||
         doublingOrder.indexOf(left.contract.doubling) - doublingOrder.indexOf(right.contract.doubling) ||
         left.dealId.slice(0, 6).localeCompare(right.dealId.slice(0, 6)) ||
-        left.dealId.localeCompare(right.dealId),
+        left.dealId.localeCompare(right.dealId) ||
+        left.auction.join(" ").localeCompare(right.auction.join(" ")) ||
+        DIRECTIONS.indexOf(left.dealer) - DIRECTIONS.indexOf(right.dealer) ||
+        VULNERABILITIES.indexOf(left.vulnerability) - VULNERABILITIES.indexOf(right.vulnerability) ||
+        DIRECTIONS.indexOf(left.openingLead.player) - DIRECTIONS.indexOf(right.openingLead.player) ||
+        SUITS.indexOf(left.openingLead.card.suit) - SUITS.indexOf(right.openingLead.card.suit) ||
+        RANKS.indexOf(left.openingLead.card.rank) - RANKS.indexOf(right.openingLead.card.rank) ||
+        left.recordId.localeCompare(right.recordId),
     );
     if (dealOptions.length === 0) throw new Error("No complete, unclaimed 52-card validation records were found.");
 
-    const index: ValidationDealIndex = { options: dealOptions };
+    const index: ValidationDealIndex = { options: dealOptions, eligibleDeals: dealIdByDealKey.size };
     validationDealLocations.set(index, locations);
-    onProgress(`Indexed ${dealOptions.length.toLocaleString()} eligible unique deals.`);
+    validationDealOptionsByDeal.set(index, optionsByDealId);
+    onProgress(`Indexed ${dealOptions.length.toLocaleString()} selectable boards across ` +
+        `${index.eligibleDeals.toLocaleString()} eligible unique deals.`);
     return index;
 };
 
 export const readValidationDeal = async (
-    index: ValidationDealIndex, dealId: string,
-): Promise<ValidationSelection> => {
-    const location = validationDealLocations.get(index)?.get(dealId);
-    if (location === undefined) throw new Error("The selected validation deal is not in this dataset index.");
+    index: ValidationDealIndex, recordId: string,
+): Promise<IndexedValidationSelection> => {
+    const location = validationDealLocations.get(index)?.get(recordId);
+    if (location === undefined) throw new Error("The selected validation board is not in this dataset index.");
     const line = await location.shard.file.slice(location.lineStart, location.lineEnd).text();
     const record = parsePlayRecord(line, location.shard.name, location.lineNumber);
     const numericHands = readNumericHands(record.hands, `${location.shard.name} line ${location.lineNumber}`);
     const dealKey = canonicalDealKey(numericHands);
     if (dealKey !== location.dealKey) throw new Error("The selected validation deal changed after it was indexed.");
-    return readSelectedRecord(record, dealKey, index.options.length);
+    const selection = await readSelectedRecord(record, dealKey, index.eligibleDeals);
+    return { ...selection, recordId };
+};
+
+export const pickRandomIndexedValidationDeal = async (
+    index: ValidationDealIndex,
+    options: Pick<ValidationPickOptions, "random"> = {},
+): Promise<IndexedValidationSelection> => {
+    const groups = validationDealOptionsByDeal.get(index);
+    if (groups === undefined || groups.size === 0) {
+        throw new Error("The validation deal index is unavailable or empty.");
+    }
+    const random = options.random ?? Math.random;
+    const chooseIndex = (length: number): number => {
+        const value = random();
+        if (!Number.isFinite(value) || value < 0 || value >= 1) {
+            throw new Error("The validation sampler's random source must return a value in [0, 1).");
+        }
+        return Math.floor(value * length);
+    };
+    const dealGroups = [...groups.values()];
+    const selectedGroup = dealGroups[chooseIndex(dealGroups.length)];
+    if (selectedGroup === undefined) throw new Error("Could not select a unique validation deal.");
+    const option = selectedGroup[chooseIndex(selectedGroup.length)];
+    if (option === undefined) throw new Error("Could not select a validation board for the chosen deal.");
+    return readValidationDeal(index, option.recordId);
 };
 
 export const pickRandomExampleDeal = async (

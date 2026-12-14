@@ -5,14 +5,11 @@ import {
     createEmptyHands, DIRECTIONS, parseHandNotation, RANKS, SUITS,
     type Contract, type Hands, type PlayedCard, type Rank, type Suit,
 } from "../src/bridge";
+import { getValidationDealId } from "../src/ai/validationDataset";
 import { buildPlayState, getLegalCards } from "../src/play";
 import { fillKnownExampleHands, openApp, startAdvisor } from "./fixtures";
 
-const validationFixtureFiles = (): {
-    name: string;
-    mimeType: string;
-    buffer: Buffer;
-}[] => {
+const validationFixtureHands = (): Hands => {
     const hands: Hands = createEmptyHands();
     const notations: Record<(typeof DIRECTIONS)[number], string> = {
         North: "9.JT986.KQ82.A54",
@@ -25,7 +22,15 @@ const validationFixtureFiles = (): {
         if (!parsed.ok) throw new Error(`Could not create the ${seat} validation hand: ${parsed.error}`);
         hands[seat] = parsed.hand;
     }
+    return hands;
+};
 
+const validationFixtureFiles = (includeAlternateScenario = false): {
+    name: string;
+    mimeType: string;
+    buffer: Buffer;
+}[] => {
+    const hands = validationFixtureHands();
     const contract: Contract = { level: 1, strain: "no-trump", declarer: "West", doubling: "undoubled" };
     const input = { hands, contract };
     const plays: PlayedCard[] = [];
@@ -53,8 +58,31 @@ const validationFixtureFiles = (): {
         claim: null,
         metadata: {},
     };
+    const records = [record];
+    if (includeAlternateScenario) {
+        const alternateContract: Contract = {
+            level: 2, strain: "spades", declarer: "East", doubling: "undoubled",
+        };
+        const alternateInput = { hands, contract: alternateContract };
+        const alternatePlays: PlayedCard[] = [];
+        let alternateState = buildPlayState(alternateInput, alternatePlays);
+        while (!alternateState.isComplete) {
+            const card = getLegalCards(alternateState)[0];
+            if (card === undefined) throw new Error("Could not finish the alternate validation UI fixture.");
+            alternatePlays.push({ player: alternateState.playerToMove, card });
+            alternateState = buildPlayState(alternateInput, alternatePlays);
+        }
+        records.push({
+            ...record,
+            dealer: "South",
+            auction: ["1NT", "2D", "X", "2S", "P", "P", "P"],
+            plays: alternatePlays.map((play) => ({
+                player: play.player, card: cardId(play.card.suit, play.card.rank),
+            })),
+        });
+    }
     const shardName = "validation-000000.jsonl";
-    const shardContents = `${JSON.stringify(record)}\n`;
+    const shardContents = `${records.map((entry) => JSON.stringify(entry)).join("\n")}\n`;
     const manifest = {
         schema: "bridge-human-play-dataset/v2",
         splits: {
@@ -170,6 +198,31 @@ test("loads a local validation board with its auction and opening lead without e
     await page.getByText("Auction context", { exact: true }).click();
     await expect(page.locator("details.advisor-context")).toContainText("West: 1NT");
     expect(errors).toEqual([]);
+});
+
+test("searches and loads the requested auction when records share a deal ID", async ({ page }) => {
+    await openApp(page);
+    await page.getByRole("tab", { name: "Single-dummy advisor", exact: true }).click();
+    await page.locator("#advisor-validation-folder").setInputFiles(validationFixtureFiles(true));
+    const status = page.locator(".advisor-validation-picker [role=status]");
+    await expect(status).toContainText("2 selectable board scenarios across 1 eligible unique deals");
+
+    const dealId = await getValidationDealId(validationFixtureHands());
+    await page.locator("#advisor-validation-search").fill(dealId);
+    const scenarioSelect = page.locator("#advisor-validation-deal");
+    await expect(scenarioSelect.locator("option")).toHaveCount(3);
+    const targetScenario = scenarioSelect.locator("option").filter({
+        hasText: "1NT 2D X 2S P P P",
+    });
+    await expect(targetScenario).toHaveCount(1);
+    const scenarioLabel = await targetScenario.textContent();
+    if (scenarioLabel === null) throw new Error("Could not read the target validation scenario label.");
+    await scenarioSelect.selectOption({ label: scenarioLabel.trim() });
+    await page.getByRole("button", { name: "Load selected board", exact: true }).click();
+
+    await expect(status).toContainText("Loaded 2S by East");
+    await expect(page.locator(".advisor-validation-picker")).toContainText(`Deal ID: ${dealId}`);
+    await expect(page.locator(".advisor-validation-picker")).toContainText("Auction: 1NT 2D X 2S P P P.");
 });
 
 test("automatically updates perfect-information DDS suggestions while enabled", async ({ page }) => {

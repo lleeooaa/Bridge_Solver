@@ -20,7 +20,7 @@ import { buildObservation, getDummy, getObservedPlayableCards } from "./ai/obser
 import type { Advice, AdvisorInput, SuitSplitEstimate } from "./ai/types";
 import {
     deriveContract, getValidationDealId, indexValidationDeals, readValidationDeal,
-    getRemainingValidationHand, pickRandomExampleDeal,
+    getRemainingValidationHand, pickRandomExampleDeal, pickRandomIndexedValidationDeal,
     type ValidationDealIndex, type ValidationDealOption, type ValidationFullInformation, type ValidationSelection,
 } from "./ai/validationDataset";
 import { createBrowserDdsEngine, getDdsRuntimeUrl } from "./dds/browser";
@@ -94,7 +94,9 @@ const parseCardOwnerOption = (value: string): { seat: Direction; suit: Suit; ran
 };
 const cardOptionValue = (card: Card): string => `${card.suit}|${card.rank}`;
 const validationDealOptionLabel = (option: ValidationDealOption): string =>
-    `${formatContract(option.contract)} · ${option.dealId.slice(0, 6)}`;
+    `${formatContract(option.contract)} · ${option.dealId.slice(0, 6)} · ${option.auction.join(" ")} · ` +
+    `${option.dealer} dealer · ${vulnerabilityLabels[option.vulnerability]} · ` +
+    `${formatPlayedCard(option.openingLead)}`;
 
 const AdvisorContextFields = ({ value, auctionText, onChange, onAuctionChange }: {
     value: AdvisorContext; auctionText: string;
@@ -200,7 +202,7 @@ const AdvisorBoard = ({ active }: { active: boolean }) => {
     const [validationFiles, setValidationFiles] = useState<readonly File[]>([]);
     const [validationDealIndex, setValidationDealIndex] = useState<ValidationDealIndex | null>(null);
     const [validationDealFilter, setValidationDealFilter] = useState("");
-    const [selectedValidationDealId, setSelectedValidationDealId] = useState("");
+    const [selectedValidationRecordId, setSelectedValidationRecordId] = useState("");
     const [validationBusy, setValidationBusy] = useState(false);
     const [validationStatus, setValidationStatus] = useState(
         `${exampleDeals.records.length} bundled example records are ready; choose a folder to use your own dataset.`,
@@ -287,20 +289,20 @@ const AdvisorBoard = ({ active }: { active: boolean }) => {
         let selected: ValidationDealOption | undefined;
         let selectedAfterLimit: ValidationDealOption | undefined;
         for (const option of options) {
-            if (option.dealId === selectedValidationDealId) selected = option;
+            if (option.recordId === selectedValidationRecordId) selected = option;
             if (query !== "" &&
-                !`${validationDealOptionLabel(option)} ${option.dealId}`.toLowerCase().includes(query)) continue;
+                !`${validationDealOptionLabel(option)} ${option.dealId} ${option.recordId}`.toLowerCase().includes(query)) continue;
             count += 1;
             if (count <= 250) visible.push(option);
-            else if (option.dealId === selectedValidationDealId) selectedAfterLimit = option;
+            else if (option.recordId === selectedValidationRecordId) selectedAfterLimit = option;
         }
         if (selectedAfterLimit !== undefined) visible.push(selectedAfterLimit);
         return { count, selected, visible };
-    }, [selectedValidationDealId, validationDealFilter, validationDealIndex]);
+    }, [selectedValidationRecordId, validationDealFilter, validationDealIndex]);
     const selectedValidationDeal = matchingValidationDeals.selected;
     const visibleValidationDeals = matchingValidationDeals.visible;
     const selectedValidationDealIsVisible = visibleValidationDeals.some((option) =>
-        option.dealId === selectedValidationDealId);
+        option.recordId === selectedValidationRecordId);
     const trickHistory = useMemo(() => {
         if (input === null) return [];
         return Array.from({ length: Math.ceil(history.length / 4) }, (_, index) => {
@@ -617,7 +619,7 @@ const AdvisorBoard = ({ active }: { active: boolean }) => {
         const index = await indexValidationDeals(files, { onProgress: setValidationStatus });
         setValidationDealIndex(index);
         const firstDeal = index.options[0];
-        setSelectedValidationDealId(firstDeal?.dealId ?? "");
+        setSelectedValidationRecordId(firstDeal?.recordId ?? "");
         return index;
     };
 
@@ -633,7 +635,7 @@ const AdvisorBoard = ({ active }: { active: boolean }) => {
             const message = "Choose the prepared dataset folder containing manifest.json and its validation shards.";
             setValidationFiles([]);
             setValidationDealIndex(null);
-            setSelectedValidationDealId("");
+            setSelectedValidationRecordId("");
             validationFullInformation.current = null;
             setValidationBoard(null);
             setEditingValidationBoard(false);
@@ -643,7 +645,7 @@ const AdvisorBoard = ({ active }: { active: boolean }) => {
         }
         setValidationFiles(files);
         setValidationDealIndex(null);
-        setSelectedValidationDealId("");
+        setSelectedValidationRecordId("");
         setValidationDealFilter("");
         validationFullInformation.current = null;
         setValidationBoard(null);
@@ -658,7 +660,8 @@ const AdvisorBoard = ({ active }: { active: boolean }) => {
         try {
             const index = await createValidationDatasetIndex(files);
             setValidationStatus(`Selected ${files.length.toLocaleString()} local files; indexed ` +
-                `${index.options.length.toLocaleString()} eligible unique deals. Choose a board or pick one at random.`);
+                `${index.options.length.toLocaleString()} selectable board scenarios across ` +
+                `${index.eligibleDeals.toLocaleString()} eligible unique deals. Choose a board or pick one at random.`);
         } catch (failure: unknown) {
             const message = messageFor(failure);
             setError(message);
@@ -672,6 +675,7 @@ const AdvisorBoard = ({ active }: { active: boolean }) => {
         selection: ValidationSelection,
         sourceDealId = selection.sample.dealId,
         edited = false,
+        selectedRecordId = selection.sample.dealId,
     ): void => {
         const sample = selection.sample;
         disposeValidationDdsSession();
@@ -683,7 +687,7 @@ const AdvisorBoard = ({ active }: { active: boolean }) => {
         setShowValidationRemainingCards(false);
         setEditingValidationBoard(false);
         setValidationEditorError("");
-        setSelectedValidationDealId(sourceDealId);
+        setSelectedValidationRecordId(selectedRecordId);
         setError(null);
         validationFullInformation.current = selection.fullInformation;
         const nextInput: AdvisorInput = {
@@ -717,13 +721,13 @@ const AdvisorBoard = ({ active }: { active: boolean }) => {
     const loadSelectedValidationDeal = async (): Promise<void> => {
         if (validationBusy || validationHybridActive) return;
         const index = validationDealIndex;
-        if (index === null || selectedValidationDealId === "") return;
+        if (index === null || selectedValidationRecordId === "") return;
         setValidationBusy(true);
         setError(null);
-        setValidationStatus(`Loading deal ${selectedValidationDealId.slice(0, 6)} from the selected dataset...`);
+        setValidationStatus("Loading the selected board scenario from the indexed dataset...");
         try {
-            const selection = await readValidationDeal(index, selectedValidationDealId);
-            applyValidationSelection(selection);
+            const selection = await readValidationDeal(index, selectedValidationRecordId);
+            applyValidationSelection(selection, selection.sample.dealId, false, selection.recordId);
             setValidationStatus(`Loaded ${formatContract(selection.sample.contract)} after ` +
                 `${formatCard(selection.sample.openingLead.card)}. Auction: ${selection.sample.auction.join(" ")}.`);
         } catch (failure: unknown) {
@@ -744,18 +748,17 @@ const AdvisorBoard = ({ active }: { active: boolean }) => {
         setError(null);
         try {
             let selection: ValidationSelection;
+            let selectedRecordId: string | undefined;
             if (validationFiles.length > 0) {
                 const index = validationDealIndex ?? await createValidationDatasetIndex(validationFiles);
-                const randomIndex = Math.floor(Math.random() * index.options.length);
-                const option = index.options[randomIndex];
-                if (option === undefined) throw new Error("The validation dataset contains no selectable deals.");
-                setSelectedValidationDealId(option.dealId);
-                selection = await readValidationDeal(index, option.dealId);
+                const indexedSelection = await pickRandomIndexedValidationDeal(index);
+                selection = indexedSelection;
+                selectedRecordId = indexedSelection.recordId;
             } else {
                 selection = await pickRandomExampleDeal(exampleDeals.records);
             }
             const sample = selection.sample;
-            applyValidationSelection(selection);
+            applyValidationSelection(selection, sample.dealId, false, selectedRecordId);
             const source = validationFiles.length > 0 ? "selected dataset" : "bundled example records";
             setValidationStatus(`Loaded ${formatContract(sample.contract)} after ${formatCard(sample.openingLead.card)}; ` +
                 `selected uniformly from ${sample.eligibleDeals.toLocaleString()} eligible unique deals in the ${source}. ` +
@@ -882,7 +885,7 @@ const AdvisorBoard = ({ active }: { active: boolean }) => {
                 openingLeader !== validationBoard.openingLead.player ||
                 openingLeadCard.suit !== validationBoard.openingLead.card.suit ||
                 openingLeadCard.rank !== validationBoard.openingLead.card.rank;
-            applyValidationSelection(selection, sourceDealId, edited);
+            applyValidationSelection(selection, sourceDealId, edited, selectedValidationRecordId || sourceDealId);
             setValidationStatus(`Applied local edits to ${formatContract(contract)}; play restarted after ` +
                 `${formatCard(openingLeadCard)}. The source board is ${sourceDealId.slice(0, 6)}.`);
         } catch (failure: unknown) {
@@ -1062,25 +1065,27 @@ const AdvisorBoard = ({ active }: { active: boolean }) => {
                 {validationDealIndex !== null && (
                     <div className="advisor-validation-selection">
                         <label className="advisor-validation-search" htmlFor="advisor-validation-search">
-                            Search by contract or deal ID
+                            Search by contract, deal ID, auction, or opening lead
                             <input id="advisor-validation-search" type="search" value={validationDealFilter}
                                 disabled={validationBusy || validationHybridActive}
                                 onChange={(event) => setValidationDealFilter(event.currentTarget.value)}
-                                placeholder="For example: 2S or a deal ID prefix" autoComplete="off" />
+                                placeholder="For example: 2S, an auction, or a deal ID prefix" autoComplete="off" />
                         </label>
                         <p className="advisor-help">
-                            {matchingValidationDeals.count.toLocaleString()} matching deals, sorted by final contract and then deal ID.
-                            The list shows up to 250 results and keeps the selected deal visible; search by the six-character ID prefix or the full ID.
+                            {matchingValidationDeals.count.toLocaleString()} matching board scenarios, sorted by final contract, deal ID, auction, and opening lead.
+                            The list shows up to 250 results and keeps the selected scenario visible; search by deal ID, auction, or opening lead.
                         </p>
                         <label className="advisor-validation-select" htmlFor="advisor-validation-deal">
-                            Validation deal
+                            Validation board
                             <select id="advisor-validation-deal"
-                                value={selectedValidationDealIsVisible ? selectedValidationDealId : ""}
+                                value={selectedValidationDealIsVisible ? selectedValidationRecordId : ""}
                                 disabled={validationBusy || validationHybridActive || matchingValidationDeals.count === 0}
-                                onChange={(event) => setSelectedValidationDealId(event.currentTarget.value)}>
-                                <option value="">Choose a matching deal</option>
+                                onChange={(event) => setSelectedValidationRecordId(event.currentTarget.value)}>
+                                <option value="">Choose a matching board scenario</option>
                                 {visibleValidationDeals.map((option) => (
-                                    <option key={option.dealId} value={option.dealId} title={option.dealId}>
+                                    <option key={option.recordId} value={option.recordId}
+                                        title={`Deal ID: ${option.dealId}; auction: ${option.auction.join(" ")}; ` +
+                                            `opening lead: ${formatPlayedCard(option.openingLead)}`}>
                                         {validationDealOptionLabel(option)}
                                     </option>
                                 ))}
@@ -1090,12 +1095,12 @@ const AdvisorBoard = ({ active }: { active: boolean }) => {
                             <button type="button"
                                 disabled={validationBusy || validationHybridActive || !selectedValidationDealIsVisible}
                                 onClick={() => { void loadSelectedValidationDeal(); }}>
-                                Load selected deal
+                                Load selected board
                             </button>
                         </div>
                         {selectedValidationDeal !== undefined && (
                             <p className="advisor-help">
-                                Selected: {validationDealOptionLabel(selectedValidationDeal)}.
+                                Selected: {validationDealOptionLabel(selectedValidationDeal)}. Full deal ID: {selectedValidationDeal.dealId}.
                             </p>
                         )}
                     </div>

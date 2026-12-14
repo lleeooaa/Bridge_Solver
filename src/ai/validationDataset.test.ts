@@ -2,13 +2,13 @@ import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
     createEmptyHands, DIRECTIONS, RANKS, SUITS,
-    type Contract, type Hands, type PlayedCard, type Rank, type Suit,
+    type Contract, type Direction, type Hands, type PlayedCard, type Rank, type Suit,
 } from "../bridge";
 import { buildPlayState, getLegalCards } from "../play";
 import exampleDeals from "./exampleDeals.json";
 import {
     getRemainingValidationHand, getValidationDealId, indexValidationDeals, pickRandomExampleDeal,
-    pickRandomValidationDeal, readValidationDeal, readValidationRecord,
+    pickRandomIndexedValidationDeal, pickRandomValidationDeal, readValidationDeal, readValidationRecord,
 } from "./validationDataset";
 
 const contract: Contract = { level: 1, strain: "no-trump", declarer: "West", doubling: "undoubled" };
@@ -37,8 +37,13 @@ const createHands = (differentDeal = false): Hands => {
 const cardId = (suit: Suit, rank: Rank): number =>
     SUITS.indexOf(suit) * 13 + RANKS.indexOf(rank);
 
-const createRecord = (hands: Hands, variation: number): Record<string, unknown> => {
-    const input = { hands, contract };
+const createRecord = (
+    hands: Hands,
+    variation: number,
+    options: { readonly contract?: Contract; readonly dealer?: Direction; readonly auction?: readonly string[] } = {},
+): Record<string, unknown> => {
+    const recordContract = options.contract ?? contract;
+    const input = { hands, contract: recordContract };
     const plays: PlayedCard[] = [];
     let state = buildPlayState(input, plays);
     while (!state.isComplete) {
@@ -57,9 +62,9 @@ const createRecord = (hands: Hands, variation: number): Record<string, unknown> 
     return {
         schema: "bridge-human-play/v2",
         hands: serializedHands,
-        dealer: "West",
+        dealer: options.dealer ?? "West",
         vulnerability: "none",
-        auction: ["1NT", "P", "P", "P"],
+        auction: options.auction ?? ["1NT", "P", "P", "P"],
         plays: plays.map((play) => ({ player: play.player, card: cardId(play.card.suit, play.card.rank) })),
         claim: null,
         metadata: { variation },
@@ -138,26 +143,71 @@ describe("local validation dataset picker", () => {
         expect(selection.fullInformation).not.toHaveProperty("recordedPlays");
     });
 
-    it("indexes unique validation deals in deterministic order and loads a selected deal", async () => {
+    it("indexes distinct validation boards in deterministic order and loads a selected record", async () => {
         const records = [
             createRecord(createHands(true), 0),
             createRecord(createHands(), 0),
             createRecord(createHands(), 1),
         ];
         const index = await indexValidationDeals(datasetFiles(records));
-        const expectedDealIds = await Promise.all([
-            readValidationRecord(records[0], 2).then(({ sample }) => sample.dealId),
-            readValidationRecord(records[1], 2).then(({ sample }) => sample.dealId),
-        ]);
-        const sortedDealIds = [...new Set(expectedDealIds)].sort();
+        const sortedDealIds = index.options.map(({ dealId }) => dealId).sort();
         expect(index.options.map(({ dealId }) => dealId)).toEqual(sortedDealIds);
+        expect(new Set(index.options.map(({ dealId }) => dealId)).size).toBe(2);
+        expect(index.eligibleDeals).toBe(2);
 
         const option = index.options[0];
         if (option === undefined) throw new Error("Missing indexed validation deal.");
-        const selection = await readValidationDeal(index, option.dealId);
+        const selection = await readValidationDeal(index, option.recordId);
         expect(selection.sample.dealId).toBe(option.dealId);
+        expect(selection.sample.contract).toEqual(option.contract);
+        expect(selection.sample.auction).toEqual(option.auction);
+        expect(selection.sample.openingLead).toEqual(option.openingLead);
         expect(selection.sample.eligibleDeals).toBe(2);
         expect(await getValidationDealId(selection.fullInformation.hands)).toBe(option.dealId);
+    });
+
+    it("keeps alternate auctions for the same deal selectable and weights random picks by unique deal", async () => {
+        const alternateContract: Contract = {
+            level: 2, strain: "spades", declarer: "East", doubling: "undoubled",
+        };
+        const targetAuction = ["1NT", "2D", "X", "2S", "P", "P", "P"];
+        const targetRecord = createRecord(createHands(), 0, {
+            contract: alternateContract,
+            dealer: "South",
+            auction: targetAuction,
+        });
+        const index = await indexValidationDeals(datasetFiles([
+            createRecord(createHands(), 0),
+            targetRecord,
+            createRecord(createHands(true), 0),
+        ]));
+
+        expect(index.options).toHaveLength(3);
+        expect(index.eligibleDeals).toBe(2);
+        expect(new Set(index.options.map(({ dealId }) => dealId)).size).toBe(2);
+        const targetOption = index.options.find(({ contract: indexedContract }) =>
+            indexedContract.level === 2 && indexedContract.strain === "spades");
+        if (targetOption === undefined) throw new Error("Missing the alternate-auction validation board.");
+        expect(targetOption.auction).toEqual(targetAuction);
+        expect(targetOption.dealer).toBe("South");
+        expect(targetOption.openingLead.player).toBe("South");
+
+        const selection = await readValidationDeal(index, targetOption.recordId);
+        expect(selection.sample.contract).toEqual(alternateContract);
+        expect(selection.sample.auction).toEqual(targetAuction);
+        expect(selection.sample.openingLead.player).toBe("South");
+        expect(selection.sample.eligibleDeals).toBe(2);
+
+        const randomValues = [0, 0.99];
+        const randomSelection = await pickRandomIndexedValidationDeal(index, {
+            random: () => randomValues.shift() ?? 0.99,
+        });
+        expect(randomSelection.recordId).toBe(targetOption.recordId);
+        expect(randomSelection.sample.eligibleDeals).toBe(2);
+        const otherDealOption = index.options.find(({ dealId }) => dealId !== targetOption.dealId);
+        if (otherDealOption === undefined) throw new Error("Missing the second unique validation deal.");
+        const evenlyWeightedSelection = await pickRandomIndexedValidationDeal(index, { random: () => 0.5 });
+        expect(evenlyWeightedSelection.recordId).toBe(otherDealOption.recordId);
     });
 
     it("rejects a changed or incomplete validation shard instead of sampling it", async () => {
