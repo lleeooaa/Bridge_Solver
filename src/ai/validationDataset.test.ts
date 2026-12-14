@@ -7,7 +7,8 @@ import {
 import { buildPlayState, getLegalCards } from "../play";
 import exampleDeals from "./exampleDeals.json";
 import {
-    getRemainingValidationHand, pickRandomExampleDeal, pickRandomValidationDeal, readValidationRecord,
+    getRemainingValidationHand, getValidationDealId, indexValidationDeals, pickRandomExampleDeal,
+    pickRandomValidationDeal, readValidationDeal, readValidationRecord,
 } from "./validationDataset";
 
 const contract: Contract = { level: 1, strain: "no-trump", declarer: "West", doubling: "undoubled" };
@@ -135,6 +136,28 @@ describe("local validation dataset picker", () => {
         expect(sample).not.toHaveProperty("plays");
         expect(selection.fullInformation.hands).toHaveProperty("North");
         expect(selection.fullInformation).not.toHaveProperty("recordedPlays");
+    });
+
+    it("indexes unique validation deals in deterministic order and loads a selected deal", async () => {
+        const records = [
+            createRecord(createHands(true), 0),
+            createRecord(createHands(), 0),
+            createRecord(createHands(), 1),
+        ];
+        const index = await indexValidationDeals(datasetFiles(records));
+        const expectedDealIds = await Promise.all([
+            readValidationRecord(records[0], 2).then(({ sample }) => sample.dealId),
+            readValidationRecord(records[1], 2).then(({ sample }) => sample.dealId),
+        ]);
+        const sortedDealIds = [...new Set(expectedDealIds)].sort();
+        expect(index.options.map(({ dealId }) => dealId)).toEqual(sortedDealIds);
+
+        const option = index.options[0];
+        if (option === undefined) throw new Error("Missing indexed validation deal.");
+        const selection = await readValidationDeal(index, option.dealId);
+        expect(selection.sample.dealId).toBe(option.dealId);
+        expect(selection.sample.eligibleDeals).toBe(2);
+        expect(await getValidationDealId(selection.fullInformation.hands)).toBe(option.dealId);
     });
 
     it("rejects a changed or incomplete validation shard instead of sampling it", async () => {

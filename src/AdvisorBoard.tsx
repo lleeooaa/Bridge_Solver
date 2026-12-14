@@ -1,14 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import {
-    DIRECTIONS, RANKS, SUITS, formatHand, parseHandNotation,
-    type Card, type Contract, type EngineAnalysisSession, type Hand, type PlayedCard, type SolverInput, type Suit,
+    assessDeal, cloneHands, createEmptyHands, DIRECTIONS, RANKS, SUITS, formatHand, parseHandNotation,
+    type Card, type Contract, type Direction, type EngineAnalysisSession, type Hand, type Hands,
+    type PlayedCard, type Rank, type SolverInput, type Suit,
 } from "./bridge";
 import { createAdvisorClient, type AdvisorClient } from "./ai/advisorClient";
 import { buildBeliefFeatures } from "./ai/belief";
-import {
-    getRemainingValidationHand, pickRandomExampleDeal, pickRandomValidationDeal,
-    type ValidationFullInformation, type ValidationSelection,
-} from "./ai/validationDataset";
 import {
     createValidationHybridHistory, recordValidationHybridDecision, undoValidationHybridDecision,
     type ValidationHybridCheckpoints,
@@ -16,15 +13,21 @@ import {
 import exampleDeals from "./ai/exampleDeals.json";
 import {
     VULNERABILITIES, createAdvisorContext, parseAuction, type AdvisorContext, type Vulnerability,
+    normalizeAdvisorContext,
 } from "./ai/context";
 import { defaultBeliefManifestUrl } from "./ai/modelPolicy";
 import { buildObservation, getDummy, getObservedPlayableCards } from "./ai/observation";
 import type { Advice, AdvisorInput, SuitSplitEstimate } from "./ai/types";
+import {
+    deriveContract, getValidationDealId, indexValidationDeals, readValidationDeal,
+    getRemainingValidationHand, pickRandomExampleDeal,
+    type ValidationDealIndex, type ValidationDealOption, type ValidationFullInformation, type ValidationSelection,
+} from "./ai/validationDataset";
 import { createBrowserDdsEngine, getDdsRuntimeUrl } from "./dds/browser";
 import { cardKey } from "./dds/engine";
 import { chooseHumanLikeDefensiveCard } from "./dds/defensePolicy";
 import { createDdsAnalysisSession } from "./dds/session";
-import { buildPlayState, getTrickWinner, isDeclarerSide } from "./play";
+import { buildPlayState, getTrickWinner, isDeclarerSide, nextPlayer } from "./play";
 import { formatCard, formatContract, formatPlayedCard } from "./solverText";
 
 const strains = [...SUITS, "no-trump"] as const;
@@ -50,6 +53,48 @@ const formatSuitSplit = (split: SuitSplitEstimate): string => [
 const vulnerabilityLabels: Record<Vulnerability, string> = {
     unknown: "Unknown", none: "Neither side", "north-south": "North / South", "east-west": "East / West", both: "Both sides",
 };
+const emptyHandDraft = (): Record<Direction, string> => ({
+    North: "", East: "", South: "", West: "",
+});
+const formatHandsDraft = (hands: Hands): Record<Direction, string> => ({
+    North: formatHand(hands.North),
+    East: formatHand(hands.East),
+    South: formatHand(hands.South),
+    West: formatHand(hands.West),
+});
+const parseHandsDraft = (draft: Readonly<Record<Direction, string>>): Hands => {
+    const hands = createEmptyHands();
+    for (const seat of DIRECTIONS) {
+        const parsed = parseHandNotation(draft[seat]);
+        if (!parsed.ok) throw new Error(`${seat}: ${parsed.error}`);
+        hands[seat] = parsed.hand;
+    }
+    const assessment = assessDeal(hands);
+    if (!assessment.isValid) {
+        const incompleteSeat = DIRECTIONS.find((seat) => assessment.counts[seat] !== 13);
+        if (incompleteSeat !== undefined) {
+            throw new Error(`${incompleteSeat} has ${assessment.counts[incompleteSeat]} cards; each hand must contain exactly 13.`);
+        }
+        if (assessment.hasDuplicates) throw new Error("A card appears in more than one hand.");
+        throw new Error("The edited deal must assign all 52 cards exactly once.");
+    }
+    return hands;
+};
+const cardsInHand = (hand: Readonly<Record<Suit, readonly Rank[]>>): Card[] =>
+    SUITS.flatMap((suit) => [...RANKS].reverse()
+        .filter((rank) => hand[suit].includes(rank))
+        .map((rank) => ({ suit, rank })));
+const cardOwnerOption = (seat: Direction, card: Card): string => `${seat}|${card.suit}|${card.rank}`;
+const parseCardOwnerOption = (value: string): { seat: Direction; suit: Suit; rank: Rank } | null => {
+    const [seatValue, suitValue, rankValue] = value.split("|");
+    const seat = DIRECTIONS.find((candidate) => candidate === seatValue);
+    const suit = SUITS.find((candidate) => candidate === suitValue);
+    const rank = RANKS.find((candidate) => candidate === rankValue);
+    return seat === undefined || suit === undefined || rank === undefined ? null : { seat, suit, rank };
+};
+const cardOptionValue = (card: Card): string => `${card.suit}|${card.rank}`;
+const validationDealOptionLabel = (option: ValidationDealOption): string =>
+    `${formatContract(option.contract)} · ${option.dealId.slice(0, 6)}`;
 
 const AdvisorContextFields = ({ value, auctionText, onChange, onAuctionChange }: {
     value: AdvisorContext; auctionText: string;
@@ -97,6 +142,8 @@ interface AdvisorView {
 
 interface ValidationBoardInfo {
     readonly dealId: string;
+    readonly sourceDealId: string;
+    readonly edited: boolean;
     readonly auction: string;
     readonly contract: Contract;
     readonly openingLead: PlayedCard;
@@ -151,12 +198,22 @@ const AdvisorBoard = ({ active }: { active: boolean }) => {
     const [paused, setPaused] = useState(false);
     const [retry, setRetry] = useState(0);
     const [validationFiles, setValidationFiles] = useState<readonly File[]>([]);
+    const [validationDealIndex, setValidationDealIndex] = useState<ValidationDealIndex | null>(null);
+    const [validationDealFilter, setValidationDealFilter] = useState("");
+    const [selectedValidationDealId, setSelectedValidationDealId] = useState("");
     const [validationBusy, setValidationBusy] = useState(false);
     const [validationStatus, setValidationStatus] = useState(
         `${exampleDeals.records.length} bundled example records are ready; choose a folder to use your own dataset.`,
     );
     const [validationBoard, setValidationBoard] = useState<ValidationBoardInfo | null>(null);
     const [showValidationRemainingCards, setShowValidationRemainingCards] = useState(false);
+    const [editingValidationBoard, setEditingValidationBoard] = useState(false);
+    const [validationEditorHands, setValidationEditorHands] = useState<Record<Direction, string>>(emptyHandDraft);
+    const [validationEditorAuction, setValidationEditorAuction] = useState("");
+    const [validationEditorLead, setValidationEditorLead] = useState("");
+    const [validationEditorError, setValidationEditorError] = useState("");
+    const [validationEditorFirstCard, setValidationEditorFirstCard] = useState("");
+    const [validationEditorSecondCard, setValidationEditorSecondCard] = useState("");
     const [splitDiagnosticsOpen, setSplitDiagnosticsOpen] = useState(false);
     const [validationHybridActive, setValidationHybridActive] = useState(false);
     const [validationHybridStatus, setValidationHybridStatus] = useState("");
@@ -198,6 +255,52 @@ const AdvisorBoard = ({ active }: { active: boolean }) => {
         current?.analysis.dispose();
     };
     const observation = useMemo(() => input === null ? null : buildObservation(input, history), [input, history]);
+    const validationEditorHandsResult = useMemo(() => {
+        if (!editingValidationBoard) return { hands: null, error: null };
+        try {
+            return { hands: parseHandsDraft(validationEditorHands), error: null };
+        } catch (failure: unknown) {
+            return { hands: null, error: messageFor(failure) };
+        }
+    }, [editingValidationBoard, validationEditorHands]);
+    const validationEditorAuctionResult = useMemo(() => {
+        if (!editingValidationBoard) return { auction: null, contract: null, error: null };
+        try {
+            const auction = parseAuction(validationEditorAuction, context.dealer);
+            return { auction, contract: deriveContract(auction), error: null };
+        } catch (failure: unknown) {
+            return { auction: null, contract: null, error: messageFor(failure) };
+        }
+    }, [context.dealer, editingValidationBoard, validationEditorAuction]);
+    const validationEditorOpeningLeader = validationEditorAuctionResult.contract === null
+        ? null : nextPlayer(validationEditorAuctionResult.contract.declarer);
+    const validationEditorLeadOptions = useMemo(() => {
+        const hands = validationEditorHandsResult.hands;
+        if (hands === null || validationEditorOpeningLeader === null) return [];
+        return cardsInHand(hands[validationEditorOpeningLeader]);
+    }, [validationEditorHandsResult.hands, validationEditorOpeningLeader]);
+    const matchingValidationDeals = useMemo(() => {
+        const options = validationDealIndex?.options ?? [];
+        const query = validationDealFilter.trim().toLowerCase();
+        const visible: ValidationDealOption[] = [];
+        let count = 0;
+        let selected: ValidationDealOption | undefined;
+        let selectedAfterLimit: ValidationDealOption | undefined;
+        for (const option of options) {
+            if (option.dealId === selectedValidationDealId) selected = option;
+            if (query !== "" &&
+                !`${validationDealOptionLabel(option)} ${option.dealId}`.toLowerCase().includes(query)) continue;
+            count += 1;
+            if (count <= 250) visible.push(option);
+            else if (option.dealId === selectedValidationDealId) selectedAfterLimit = option;
+        }
+        if (selectedAfterLimit !== undefined) visible.push(selectedAfterLimit);
+        return { count, selected, visible };
+    }, [selectedValidationDealId, validationDealFilter, validationDealIndex]);
+    const selectedValidationDeal = matchingValidationDeals.selected;
+    const visibleValidationDeals = matchingValidationDeals.visible;
+    const selectedValidationDealIsVisible = visibleValidationDeals.some((option) =>
+        option.dealId === selectedValidationDealId);
     const trickHistory = useMemo(() => {
         if (input === null) return [];
         return Array.from({ length: Math.ceil(history.length / 4) }, (_, index) => {
@@ -510,7 +613,15 @@ const AdvisorBoard = ({ active }: { active: boolean }) => {
         picker.click();
     };
 
-    const onValidationFolderChange = (event: ChangeEvent<HTMLInputElement>): void => {
+    const createValidationDatasetIndex = async (files: readonly File[]): Promise<ValidationDealIndex> => {
+        const index = await indexValidationDeals(files, { onProgress: setValidationStatus });
+        setValidationDealIndex(index);
+        const firstDeal = index.options[0];
+        setSelectedValidationDealId(firstDeal?.dealId ?? "");
+        return index;
+    };
+
+    const onValidationFolderChange = async (event: ChangeEvent<HTMLInputElement>): Promise<void> => {
         const files = Array.from(event.currentTarget.files ?? []);
         event.currentTarget.value = "";
         if (files.length === 0) return;
@@ -521,25 +632,59 @@ const AdvisorBoard = ({ active }: { active: boolean }) => {
         if (!files.some((file) => file.name.toLowerCase() === "manifest.json")) {
             const message = "Choose the prepared dataset folder containing manifest.json and its validation shards.";
             setValidationFiles([]);
+            setValidationDealIndex(null);
+            setSelectedValidationDealId("");
             validationFullInformation.current = null;
             setValidationBoard(null);
+            setEditingValidationBoard(false);
             setValidationStatus(message);
             setError(message);
             return;
         }
         setValidationFiles(files);
+        setValidationDealIndex(null);
+        setSelectedValidationDealId("");
+        setValidationDealFilter("");
         validationFullInformation.current = null;
         setValidationBoard(null);
+        setEditingValidationBoard(false);
         setInput(null);
         setHistory([]);
         setView(null);
         setPaused(false);
         setError(null);
-        setValidationStatus(`Selected ${files.length.toLocaleString()} local files. Ready to pick a validation board.`);
+        setValidationBusy(true);
+        setValidationStatus(`Reading and indexing ${files.length.toLocaleString()} local files...`);
+        try {
+            const index = await createValidationDatasetIndex(files);
+            setValidationStatus(`Indexed ${index.options.length.toLocaleString()} eligible unique deals. ` +
+                "Choose a board or pick one at random.");
+        } catch (failure: unknown) {
+            const message = messageFor(failure);
+            setError(message);
+            setValidationStatus(`Could not index the selected validation dataset: ${message}`);
+        } finally {
+            setValidationBusy(false);
+        }
     };
 
-    const applyValidationSelection = (selection: ValidationSelection): void => {
+    const applyValidationSelection = (
+        selection: ValidationSelection,
+        sourceDealId = selection.sample.dealId,
+        edited = false,
+    ): void => {
         const sample = selection.sample;
+        disposeValidationDdsSession();
+        setValidationHybridActive(false);
+        setValidationHybridStatus("");
+        setDdsError(null);
+        setDdsView(null);
+        setDdsPendingHistory(null);
+        setShowValidationRemainingCards(false);
+        setEditingValidationBoard(false);
+        setValidationEditorError("");
+        setSelectedValidationDealId(sourceDealId);
+        setError(null);
         validationFullInformation.current = selection.fullInformation;
         const nextInput: AdvisorInput = {
             contract: sample.contract,
@@ -560,6 +705,8 @@ const AdvisorBoard = ({ active }: { active: boolean }) => {
         setInput({ ...nextInput, context: observed.context });
         setValidationBoard({
             dealId: sample.dealId,
+            sourceDealId,
+            edited,
             auction: sample.auction.join(" "),
             contract: sample.contract,
             openingLead: sample.openingLead,
@@ -567,20 +714,46 @@ const AdvisorBoard = ({ active }: { active: boolean }) => {
         });
     };
 
+    const loadSelectedValidationDeal = async (): Promise<void> => {
+        if (validationBusy || validationHybridActive) return;
+        const index = validationDealIndex;
+        if (index === null || selectedValidationDealId === "") return;
+        setValidationBusy(true);
+        setError(null);
+        setValidationStatus(`Loading deal ${selectedValidationDealId.slice(0, 6)} from the selected dataset...`);
+        try {
+            const selection = await readValidationDeal(index, selectedValidationDealId);
+            applyValidationSelection(selection);
+            setValidationStatus(`Loaded ${formatContract(selection.sample.contract)} after ` +
+                `${formatCard(selection.sample.openingLead.card)}. Auction: ${selection.sample.auction.join(" ")}.`);
+        } catch (failure: unknown) {
+            const message = messageFor(failure);
+            setError(message);
+            setValidationStatus(`Could not load the selected validation deal: ${message}`);
+        } finally {
+            setValidationBusy(false);
+        }
+    };
+
     const pickValidationBoard = async (): Promise<void> => {
         if (validationBusy || validationHybridActive) return;
-        setShowValidationRemainingCards(false);
-        disposeValidationDdsSession();
-        setValidationHybridStatus("");
         setValidationBusy(true);
-        setValidationBoard(null);
-        validationFullInformation.current = null;
-        setValidationStatus(validationFiles.length > 0 ? "Reading the local validation set..." : "Selecting a bundled example record...");
+        setValidationStatus(validationFiles.length > 0
+            ? "Selecting a random board from the indexed validation dataset..."
+            : "Selecting a bundled example record...");
         setError(null);
         try {
-            const selection = validationFiles.length > 0
-                ? await pickRandomValidationDeal(validationFiles, { onProgress: setValidationStatus })
-                : await pickRandomExampleDeal(exampleDeals.records);
+            let selection: ValidationSelection;
+            if (validationFiles.length > 0) {
+                const index = validationDealIndex ?? await createValidationDatasetIndex(validationFiles);
+                const randomIndex = Math.floor(Math.random() * index.options.length);
+                const option = index.options[randomIndex];
+                if (option === undefined) throw new Error("The validation dataset contains no selectable deals.");
+                setSelectedValidationDealId(option.dealId);
+                selection = await readValidationDeal(index, option.dealId);
+            } else {
+                selection = await pickRandomExampleDeal(exampleDeals.records);
+            }
             const sample = selection.sample;
             applyValidationSelection(selection);
             const source = validationFiles.length > 0 ? "selected dataset" : "bundled example records";
@@ -621,6 +794,99 @@ const AdvisorBoard = ({ active }: { active: boolean }) => {
             const message = messageFor(failure);
             setError(message);
             setValidationStatus(`Could not load an example hand: ${message}`);
+        } finally {
+            setValidationBusy(false);
+        }
+    };
+
+    const beginValidationBoardEdit = (): void => {
+        const fullInformation = validationFullInformation.current;
+        if (validationBoard === null || fullInformation === null || validationHybridActive) return;
+        setValidationEditorHands(formatHandsDraft(fullInformation.hands));
+        setValidationEditorAuction(validationBoard.auction);
+        setValidationEditorLead(cardOptionValue(validationBoard.openingLead.card));
+        setValidationEditorFirstCard("");
+        setValidationEditorSecondCard("");
+        setValidationEditorError("");
+        setEditingValidationBoard(true);
+    };
+
+    const swapValidationEditorCards = (): void => {
+        const hands = validationEditorHandsResult.hands;
+        const firstCard = parseCardOwnerOption(validationEditorFirstCard);
+        const secondCard = parseCardOwnerOption(validationEditorSecondCard);
+        if (hands === null || firstCard === null || secondCard === null) {
+            setValidationEditorError("Enter a complete, valid deal and choose two cards to exchange.");
+            return;
+        }
+        if (firstCard.seat === secondCard.seat) {
+            setValidationEditorError("Choose cards held by two different players.");
+            return;
+        }
+
+        const nextHands = cloneHands(hands);
+        if (!nextHands[firstCard.seat][firstCard.suit].includes(firstCard.rank) ||
+            !nextHands[secondCard.seat][secondCard.suit].includes(secondCard.rank)) {
+            setValidationEditorError("One of the selected cards is no longer held by that player.");
+            return;
+        }
+        nextHands[firstCard.seat][firstCard.suit] = nextHands[firstCard.seat][firstCard.suit]
+            .map((rank) => rank === firstCard.rank ? secondCard.rank : rank);
+        nextHands[secondCard.seat][secondCard.suit] = nextHands[secondCard.seat][secondCard.suit]
+            .map((rank) => rank === secondCard.rank ? firstCard.rank : rank);
+        setValidationEditorHands(formatHandsDraft(nextHands));
+        setValidationEditorLead("");
+        setValidationEditorFirstCard("");
+        setValidationEditorSecondCard("");
+        setValidationEditorError("");
+    };
+
+    const applyValidationBoardEdits = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
+        event.preventDefault();
+        if (validationBusy || validationHybridActive || validationBoard === null) return;
+        setValidationBusy(true);
+        setValidationEditorError("");
+        try {
+            const hands = parseHandsDraft(validationEditorHands);
+            const auction = parseAuction(validationEditorAuction, context.dealer);
+            const contract = deriveContract(auction);
+            const nextContext = normalizeAdvisorContext({ ...context, auction }, contract);
+            const openingLeader = nextPlayer(contract.declarer);
+            const openingLeadCard = cardsInHand(hands[openingLeader]).find(
+                (card) => cardOptionValue(card) === validationEditorLead);
+            if (openingLeadCard === undefined) {
+                throw new Error(`Choose an opening lead held by ${openingLeader}, the declarer's left-hand opponent.`);
+            }
+
+            const dealId = await getValidationDealId(hands);
+            const selection: ValidationSelection = {
+                sample: {
+                    dealId,
+                    contract,
+                    declarerHand: hands[contract.declarer],
+                    dummyHand: hands[nextPlayer(nextPlayer(contract.declarer))],
+                    context: nextContext,
+                    auction: auction.map((entry) => entry.call),
+                    openingLead: { player: openingLeader, card: openingLeadCard },
+                    eligibleDeals: validationBoard.eligibleDeals,
+                },
+                fullInformation: { hands },
+            };
+            const sourceDealId = validationBoard.sourceDealId;
+            const edited = validationBoard.edited || dealId !== validationBoard.dealId ||
+                contract.level !== validationBoard.contract.level ||
+                contract.strain !== validationBoard.contract.strain ||
+                contract.declarer !== validationBoard.contract.declarer ||
+                contract.doubling !== validationBoard.contract.doubling ||
+                auction.map((entry) => entry.call).join(" ") !== validationBoard.auction ||
+                openingLeader !== validationBoard.openingLead.player ||
+                openingLeadCard.suit !== validationBoard.openingLead.card.suit ||
+                openingLeadCard.rank !== validationBoard.openingLead.card.rank;
+            applyValidationSelection(selection, sourceDealId, edited);
+            setValidationStatus(`Applied local edits to ${formatContract(contract)}; play restarted after ` +
+                `${formatCard(openingLeadCard)}. The source board is ${sourceDealId.slice(0, 6)}.`);
+        } catch (failure: unknown) {
+            setValidationEditorError(messageFor(failure));
         } finally {
             setValidationBusy(false);
         }
@@ -777,7 +1043,7 @@ const AdvisorBoard = ({ active }: { active: boolean }) => {
             </p>
             <section className="panel advisor-setup advisor-validation-picker" aria-labelledby="advisor-validation-title">
                 <h2 id="advisor-validation-title">Test with a validation deal</h2>
-                <p>Pick from 10 bundled bridge records with complete auctions and play, or choose your own prepared dataset folder. Selected local files stay in your browser and are never uploaded.</p>
+                <p>Pick from bundled bridge records or choose your own prepared dataset folder. Selected local files stay in your browser and are never uploaded.</p>
                 <input
                     ref={validationDirectoryInput}
                     id="advisor-validation-folder"
@@ -793,6 +1059,47 @@ const AdvisorBoard = ({ active }: { active: boolean }) => {
                     <button type="button" disabled={validationBusy || validationHybridActive}
                         onClick={() => { void pickValidationBoard(); }}>Pick random validation board</button>
                 </div>
+                {validationDealIndex !== null && (
+                    <div className="advisor-validation-selection">
+                        <label className="advisor-validation-search" htmlFor="advisor-validation-search">
+                            Search by contract or deal ID
+                            <input id="advisor-validation-search" type="search" value={validationDealFilter}
+                                disabled={validationBusy || validationHybridActive}
+                                onChange={(event) => setValidationDealFilter(event.currentTarget.value)}
+                                placeholder="For example: 2S or a deal ID prefix" autoComplete="off" />
+                        </label>
+                        <p className="advisor-help">
+                            {matchingValidationDeals.count.toLocaleString()} matching deals, sorted by final contract and then deal ID.
+                            The list shows up to 250 results and keeps the selected deal visible; search by the six-character ID prefix or the full ID.
+                        </p>
+                        <label className="advisor-validation-select" htmlFor="advisor-validation-deal">
+                            Validation deal
+                            <select id="advisor-validation-deal"
+                                value={selectedValidationDealIsVisible ? selectedValidationDealId : ""}
+                                disabled={validationBusy || validationHybridActive || matchingValidationDeals.count === 0}
+                                onChange={(event) => setSelectedValidationDealId(event.currentTarget.value)}>
+                                <option value="">Choose a matching deal</option>
+                                {visibleValidationDeals.map((option) => (
+                                    <option key={option.dealId} value={option.dealId} title={option.dealId}>
+                                        {validationDealOptionLabel(option)}
+                                    </option>
+                                ))}
+                            </select>
+                        </label>
+                        <div className="play-controls">
+                            <button type="button"
+                                disabled={validationBusy || validationHybridActive || !selectedValidationDealIsVisible}
+                                onClick={() => { void loadSelectedValidationDeal(); }}>
+                                Load selected deal
+                            </button>
+                        </div>
+                        {selectedValidationDeal !== undefined && (
+                            <p className="advisor-help">
+                                Selected: {validationDealOptionLabel(selectedValidationDeal)}.
+                            </p>
+                        )}
+                    </div>
+                )}
                 <p role="status" aria-live="polite">{validationStatus}</p>
                 <label className="advisor-dds-toggle advisor-validation-reveal-toggle">
                     <input id="advisor-reveal-remaining-defender-cards" type="checkbox" role="switch"
@@ -803,24 +1110,145 @@ const AdvisorBoard = ({ active }: { active: boolean }) => {
                     <span>Show actual remaining defender cards</span>
                 </label>
                 <p className="advisor-help">
-                    Enabled only after selecting a random validation board; this reveals the deal's remaining hidden cards for comparison.
+                    Enabled only after loading a validation board; this reveals the deal's remaining hidden cards for comparison.
                 </p>
                 {validationBoard !== null && <p className="advisor-help">
-                    Deal ID: <code>{validationBoard.dealId}</code>. {formatContract(validationBoard.contract)}; opening lead {formatPlayedCard(validationBoard.openingLead)}.
+                    Deal ID: <code>{validationBoard.dealId}</code>
+                    {validationBoard.edited && <> (edited from <code>{validationBoard.sourceDealId}</code>)</>}.
+                    {formatContract(validationBoard.contract)}; opening lead {formatPlayedCard(validationBoard.openingLead)}.
                     Auction: {validationBoard.auction}. The advisor receives only declarer/dummy hands and public context; actual defender hands stay separate and are shown only when the validation reveal is enabled.
                 </p>}
                 {validationBoard !== null && <p className="advisor-help">
                     Interactive hybrid play starts from the recorded opening lead. You choose cards for declarer/dummy using the model's advice; DDS sees the full deal and automatically chooses every defender card. The model still receives only the two visible hands and public play.
                 </p>}
-                {validationBoard !== null && (
+                {validationBoard !== null && !editingValidationBoard && (
                     <div className="play-controls">
                         {validationHybridActive
                             ? <button type="button" onClick={stopInteractiveHybridPlay}>Stop interactive hybrid play</button>
                             : <button type="button" disabled={input === null || validationFullInformation.current === null}
                                 onClick={startInteractiveHybridPlay}>Start interactive hybrid play</button>}
+                        {!validationHybridActive && <button type="button" disabled={validationBusy}
+                            onClick={beginValidationBoardEdit}>Edit cards and auction</button>}
                     </div>
                 )}
                 {validationHybridStatus !== "" && <p role="status" aria-live="polite">{validationHybridStatus}</p>}
+                {editingValidationBoard && validationBoard !== null && (
+                    <form className="advisor-validation-editor" onSubmit={(event) => { void applyValidationBoardEdits(event); }}>
+                        <h3>Edit cards and auction</h3>
+                        <p>Changes stay in this browser. You can edit each hand directly or exchange cards between two players. Applying the edits validates a complete 52-card deal, derives the contract from the auction, and restarts play from a lead held by the declarer's left-hand opponent.</p>
+                        <div className="advisor-validation-hands">
+                            {DIRECTIONS.map((seat) => (
+                                <label key={seat} htmlFor={`advisor-validation-hand-${seat.toLowerCase()}`}>
+                                    {seat}'s hand
+                                    <textarea id={`advisor-validation-hand-${seat.toLowerCase()}`} rows={3}
+                                        value={validationEditorHands[seat]}
+                                        onChange={(event) => {
+                                            const value = event.currentTarget.value;
+                                            setValidationEditorHands((current) => ({ ...current, [seat]: value }));
+                                            setValidationEditorLead("");
+                                            setValidationEditorError("");
+                                        }}
+                                        placeholder="AKQ.JT9.876.5432" autoComplete="off" spellCheck={false} />
+                                </label>
+                            ))}
+                        </div>
+                        {validationEditorHandsResult.error !== null && (
+                            <p className="advisor-error" role="alert">{validationEditorHandsResult.error}</p>
+                        )}
+                        <div className="advisor-validation-editor-fields">
+                            <label htmlFor="advisor-validation-auction">
+                                Auction
+                                <textarea id="advisor-validation-auction" rows={3}
+                                    value={validationEditorAuction}
+                                    onChange={(event) => {
+                                        setValidationEditorAuction(event.currentTarget.value);
+                                        setValidationEditorError("");
+                                    }}
+                                    placeholder="1NT Pass Pass Pass" autoComplete="off" spellCheck={false} />
+                            </label>
+                            <label htmlFor="advisor-validation-opening-lead">
+                                Opening lead{validationEditorOpeningLeader === null ? "" : ` (${validationEditorOpeningLeader})`}
+                                <select id="advisor-validation-opening-lead"
+                                    value={validationEditorLeadOptions.some((card) =>
+                                        cardOptionValue(card) === validationEditorLead) ? validationEditorLead : ""}
+                                    disabled={validationEditorLeadOptions.length === 0}
+                                    onChange={(event) => {
+                                        setValidationEditorLead(event.currentTarget.value);
+                                        setValidationEditorError("");
+                                    }}>
+                                    <option value="">Choose a legal lead</option>
+                                    {validationEditorLeadOptions.map((card) => (
+                                        <option key={cardOptionValue(card)} value={cardOptionValue(card)}>
+                                            {formatCard(card)}
+                                        </option>
+                                    ))}
+                                </select>
+                            </label>
+                        </div>
+                        {validationEditorAuctionResult.error !== null && (
+                            <p className="advisor-error" role="alert">{validationEditorAuctionResult.error}</p>
+                        )}
+                        <div className="advisor-validation-swap">
+                            <label htmlFor="advisor-validation-swap-first">
+                                First card
+                                <select id="advisor-validation-swap-first"
+                                    value={validationEditorFirstCard}
+                                    disabled={validationEditorHandsResult.hands === null}
+                                    onChange={(event) => setValidationEditorFirstCard(event.currentTarget.value)}>
+                                    <option value="">Choose a card</option>
+                                    {validationEditorHandsResult.hands !== null && DIRECTIONS.map((seat) => (
+                                        <optgroup key={seat} label={seat}>
+                                            {cardsInHand(validationEditorHandsResult.hands[seat]).map((card) => (
+                                                <option key={cardOwnerOption(seat, card)} value={cardOwnerOption(seat, card)}>
+                                                    {formatCard(card)}
+                                                </option>
+                                            ))}
+                                        </optgroup>
+                                    ))}
+                                </select>
+                            </label>
+                            <label htmlFor="advisor-validation-swap-second">
+                                Second card
+                                <select id="advisor-validation-swap-second"
+                                    value={validationEditorSecondCard}
+                                    disabled={validationEditorHandsResult.hands === null}
+                                    onChange={(event) => setValidationEditorSecondCard(event.currentTarget.value)}>
+                                    <option value="">Choose a card</option>
+                                    {validationEditorHandsResult.hands !== null && DIRECTIONS.map((seat) => (
+                                        <optgroup key={seat} label={seat}>
+                                            {cardsInHand(validationEditorHandsResult.hands[seat]).map((card) => (
+                                                <option key={cardOwnerOption(seat, card)} value={cardOwnerOption(seat, card)}>
+                                                    {formatCard(card)}
+                                                </option>
+                                            ))}
+                                        </optgroup>
+                                    ))}
+                                </select>
+                            </label>
+                            <button type="button"
+                                disabled={validationEditorHandsResult.hands === null ||
+                                    parseCardOwnerOption(validationEditorFirstCard) === null ||
+                                    parseCardOwnerOption(validationEditorSecondCard) === null ||
+                                    parseCardOwnerOption(validationEditorFirstCard)?.seat ===
+                                        parseCardOwnerOption(validationEditorSecondCard)?.seat}
+                                onClick={swapValidationEditorCards}>Swap selected cards</button>
+                        </div>
+                        {validationEditorError !== "" && <p className="advisor-error" role="alert">{validationEditorError}</p>}
+                        <div className="play-controls">
+                            <button type="submit"
+                                disabled={validationBusy || validationEditorHandsResult.hands === null ||
+                                    validationEditorAuctionResult.contract === null ||
+                                    !validationEditorLeadOptions.some((card) =>
+                                        cardOptionValue(card) === validationEditorLead)}>
+                                Apply edits and restart play
+                            </button>
+                            <button type="button" disabled={validationBusy} onClick={() => {
+                                setEditingValidationBoard(false);
+                                setValidationEditorError("");
+                            }}>Cancel</button>
+                        </div>
+                    </form>
+                )}
             </section>
             {error !== null && <p className="advisor-error" role="alert">{error}</p>}
             {input === null ? (

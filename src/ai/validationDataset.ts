@@ -47,6 +47,25 @@ export interface ValidationSelection {
     readonly fullInformation: ValidationFullInformation;
 }
 
+export interface ValidationDealOption {
+    readonly dealId: string;
+    readonly contract: Contract;
+}
+
+export interface ValidationDealIndex {
+    readonly options: readonly ValidationDealOption[];
+}
+
+interface ValidationDealLocation {
+    readonly shard: DatasetShard;
+    readonly lineNumber: number;
+    readonly lineStart: number;
+    readonly lineEnd: number;
+    readonly dealKey: string;
+}
+
+const validationDealLocations = new WeakMap<ValidationDealIndex, ReadonlyMap<string, ValidationDealLocation>>();
+
 export const getRemainingValidationHand = (
     fullInformation: ValidationFullInformation, seat: Direction, history: readonly PlayedCard[],
 ): Hand | null => {
@@ -235,6 +254,23 @@ const canonicalDealKey = (hands: NumericHands): string => {
     return JSON.stringify(canonical);
 };
 
+export const getValidationDealId = async (hands: Hands): Promise<string> => {
+    const cardsFor = (seat: Direction): number[] => SUITS.flatMap((suit) =>
+        hands[seat][suit].map((rank) => SUITS.indexOf(suit) * 13 + RANKS.indexOf(rank)),
+    ).sort((left, right) => left - right);
+    const numericHands: NumericHands = {
+        North: cardsFor("North"),
+        East: cardsFor("East"),
+        South: cardsFor("South"),
+        West: cardsFor("West"),
+    };
+    const cards = DIRECTIONS.flatMap((seat) => numericHands[seat]);
+    if (DIRECTIONS.some((seat) => numericHands[seat].length !== 13) || new Set(cards).size !== 52) {
+        throw new Error("A validation deal ID requires a complete, unique 52-card deal.");
+    }
+    return sha256Hex(new TextEncoder().encode(canonicalDealKey(numericHands)));
+};
+
 const handFromCardIds = (cards: readonly number[]): Hand => {
     const cardSet = new Set(cards);
     const notation = SUITS.map((_, suitIndex) => {
@@ -259,7 +295,7 @@ const cardFromId = (value: unknown, label: string): Card => {
 const sameSide = (left: Direction, right: Direction): boolean =>
     DIRECTIONS.indexOf(left) % 2 === DIRECTIONS.indexOf(right) % 2;
 
-const deriveContract = (auction: ReturnType<typeof parseAuction>): Contract => {
+export const deriveContract = (auction: ReturnType<typeof parseAuction>): Contract => {
     let highestBid: { level: number; strain: Strain; order: number } | null = null;
     let bidder: Direction | null = null;
     let doubling: Doubling = "undoubled";
@@ -413,6 +449,100 @@ export const readValidationRecord = async (
     const record = parsePlayRecord(JSON.stringify(value), "Bundled example records", 1);
     const numericHands = readNumericHands(record.hands, "Bundled example record");
     return readSelectedRecord(record, canonicalDealKey(numericHands), eligibleDeals);
+};
+
+export const indexValidationDeals = async (
+    files: readonly File[],
+    options: Pick<ValidationPickOptions, "onProgress"> = {},
+): Promise<ValidationDealIndex> => {
+    const onProgress = options.onProgress ?? (() => undefined);
+    const shards = await readDatasetShards(files);
+    const seenDealKeys = new Set<string>();
+    const locations = new Map<string, ValidationDealLocation>();
+    const dealOptions: ValidationDealOption[] = [];
+    let recordsScanned = 0;
+
+    for (let shardIndex = 0; shardIndex < shards.length; shardIndex += 1) {
+        const shard = shards[shardIndex];
+        if (shard === undefined) throw new Error("Could not read a validation shard entry.");
+        onProgress(`Verifying ${shard.name} (${shardIndex + 1}/${shards.length})...`);
+        const contents = await readVerifiedText(shard);
+        onProgress(`Indexing ${shard.name} (${shardIndex + 1}/${shards.length})...`);
+
+        let offset = 0;
+        let lineNumber = 0;
+        while (offset < contents.length) {
+            const lineStart = offset;
+            const newline = contents.indexOf("\n", offset);
+            const lineEnd = newline < 0 ? contents.length : newline;
+            const rawLine = contents.slice(lineStart, lineEnd);
+            offset = newline < 0 ? contents.length : newline + 1;
+            lineNumber += 1;
+            const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+            if (line.trim() === "") continue;
+
+            const record = parsePlayRecord(line, shard.name, lineNumber);
+            if (record.claim === null && Array.isArray(record.plays) && record.plays.length === 52) {
+                const numericHands = readNumericHands(record.hands, `${shard.name} line ${lineNumber}`);
+                const dealKey = canonicalDealKey(numericHands);
+                if (!seenDealKeys.has(dealKey)) {
+                    if (!Array.isArray(record.auction) || record.auction.length < 1 || record.auction.length > 319) {
+                        throw new Error(`${shard.name} line ${lineNumber} has an invalid auction.`);
+                    }
+                    const dealer = DIRECTIONS.find((seat) => seat === record.dealer);
+                    if (dealer === undefined) throw new Error(`${shard.name} line ${lineNumber} has an invalid dealer.`);
+                    const auctionCalls = record.auction.map((call, index) => {
+                        if (typeof call !== "string") {
+                            throw new Error(`${shard.name} line ${lineNumber} auction call ${index + 1} is not text.`);
+                        }
+                        return call;
+                    });
+                    const contract = deriveContract(parseAuction(auctionCalls.join(" "), dealer));
+                    const dealId = await sha256Hex(new TextEncoder().encode(dealKey));
+                    if (locations.has(dealId)) throw new Error("The validation dataset contains a deal ID hash collision.");
+                    seenDealKeys.add(dealKey);
+                    dealOptions.push({ dealId, contract });
+                    locations.set(dealId, { shard, lineNumber, lineStart, lineEnd, dealKey });
+                }
+            }
+
+            recordsScanned += 1;
+            if (recordsScanned % 5000 === 0) {
+                onProgress(`Indexed ${recordsScanned.toLocaleString()} records; ${dealOptions.length.toLocaleString()} eligible unique deals.`);
+                await new Promise<void>((resolve) => setTimeout(resolve, 0));
+            }
+        }
+    }
+
+    const strainOrder: readonly Strain[] = [...SUITS, "no-trump"];
+    const doublingOrder: readonly Doubling[] = ["undoubled", "doubled", "redoubled"];
+    dealOptions.sort((left, right) =>
+        left.contract.level - right.contract.level ||
+        strainOrder.indexOf(left.contract.strain) - strainOrder.indexOf(right.contract.strain) ||
+        DIRECTIONS.indexOf(left.contract.declarer) - DIRECTIONS.indexOf(right.contract.declarer) ||
+        doublingOrder.indexOf(left.contract.doubling) - doublingOrder.indexOf(right.contract.doubling) ||
+        left.dealId.slice(0, 6).localeCompare(right.dealId.slice(0, 6)) ||
+        left.dealId.localeCompare(right.dealId),
+    );
+    if (dealOptions.length === 0) throw new Error("No complete, unclaimed 52-card validation records were found.");
+
+    const index: ValidationDealIndex = { options: dealOptions };
+    validationDealLocations.set(index, locations);
+    onProgress(`Indexed ${dealOptions.length.toLocaleString()} eligible unique deals.`);
+    return index;
+};
+
+export const readValidationDeal = async (
+    index: ValidationDealIndex, dealId: string,
+): Promise<ValidationSelection> => {
+    const location = validationDealLocations.get(index)?.get(dealId);
+    if (location === undefined) throw new Error("The selected validation deal is not in this dataset index.");
+    const line = await location.shard.file.slice(location.lineStart, location.lineEnd).text();
+    const record = parsePlayRecord(line, location.shard.name, location.lineNumber);
+    const numericHands = readNumericHands(record.hands, `${location.shard.name} line ${location.lineNumber}`);
+    const dealKey = canonicalDealKey(numericHands);
+    if (dealKey !== location.dealKey) throw new Error("The selected validation deal changed after it was indexed.");
+    return readSelectedRecord(record, dealKey, index.options.length);
 };
 
 export const pickRandomExampleDeal = async (

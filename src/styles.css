@@ -70,6 +70,98 @@
     margin-bottom: 20px;
 }
 
+.advisor-validation-selection {
+    display: grid;
+    gap: 10px;
+    margin: 18px 0;
+    max-width: 760px;
+}
+
+.advisor-validation-selection label, .advisor-validation-editor label {
+    display: grid;
+    gap: 8px;
+    font-size: 13px;
+    font-weight: 650;
+}
+
+.advisor-validation-selection .advisor-help {
+    margin: 0;
+}
+
+.advisor-validation-selection select {
+    width: 100%;
+    max-width: 560px;
+}
+
+.advisor-validation-editor {
+    margin-top: 20px;
+    padding: 18px;
+    border: 1px solid #c4d3c9;
+    border-radius: 9px;
+    background: #f9fbf9;
+}
+
+.advisor-validation-editor > h3 {
+    margin-top: 0;
+}
+
+.advisor-validation-editor > p {
+    color: #52665a;
+    font-size: 13px;
+    line-height: 1.7;
+}
+
+.advisor-validation-hands {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+    margin: 16px 0;
+}
+
+.advisor-validation-editor textarea {
+    width: 100%;
+    min-width: 0;
+    resize: vertical;
+    font-family: ui-monospace, monospace;
+}
+
+.advisor-validation-editor-fields {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(180px, 0.6fr);
+    gap: 16px;
+    margin: 18px 0;
+}
+
+.advisor-validation-editor-fields select,
+.advisor-validation-editor-fields textarea,
+.advisor-validation-swap select {
+    width: 100%;
+}
+
+.advisor-validation-swap {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
+    align-items: end;
+    gap: 12px;
+    margin: 18px 0;
+}
+
+.advisor-validation-swap label {
+    min-width: 0;
+}
+
+@media (max-width: 680px) {
+    .advisor-validation-hands,
+    .advisor-validation-editor-fields,
+    .advisor-validation-swap {
+        grid-template-columns: 1fr;
+    }
+
+    .advisor-validation-swap button {
+        width: 100%;
+    }
+}
+
 .advisor-setup > p, .advisor-help, .advisor-public-facts {
     color: #52665a;
     font-size: 13px;
