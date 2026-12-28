@@ -3,9 +3,20 @@ import {
     assessDeal,
     createRandomHands,
     DIRECTIONS,
+    formatHand,
+    parseHandNotation,
     RANKS,
     SUITS,
 } from "./bridge";
+
+describe("hand notation formatting", () => {
+    it("formats each suit in descending rank order", () => {
+        const parsed = parseHandNotation("234TAQ.5KJ.7.-");
+        if (!parsed.ok) throw new Error(parsed.error);
+
+        expect(formatHand(parsed.hand)).toBe("AQT432.KJ5.7.-");
+    });
+});
 
 describe("random deal generation", () => {
     it("deals a complete unique deck with thirteen cards per seat", () => {

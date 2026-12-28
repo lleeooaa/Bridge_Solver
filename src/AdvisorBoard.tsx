@@ -30,6 +30,14 @@ import { createDdsAnalysisSession } from "./dds/session";
 import { buildPlayState, getTrickWinner, isDeclarerSide, nextPlayer } from "./play";
 import { formatCard, formatContract, formatPlayedCard } from "./solverText";
 
+export interface AdvisorBoardTransfer {
+    readonly hands: Hands;
+    readonly contract: Contract;
+    readonly dealer: Direction;
+    readonly vulnerability: Vulnerability;
+    readonly auction: string | null;
+}
+
 const strains = [...SUITS, "no-trump"] as const;
 const doublingOptions = ["undoubled", "doubled", "redoubled"] as const;
 const messageFor = (error: unknown): string => error instanceof Error ? error.message : "Advisor failed.";
@@ -176,7 +184,12 @@ interface DdsAdvisorSession {
     readonly analysis: EngineAnalysisSession;
 }
 
-const AdvisorBoard = ({ active }: { active: boolean }) => {
+const AdvisorBoard = ({
+    active, boardToCopy,
+}: {
+    active: boolean;
+    boardToCopy: AdvisorBoardTransfer | null;
+}) => {
     const [contract, setContract] = useState<Contract>({
         level: 3, strain: "no-trump", declarer: "South", doubling: "undoubled",
     });
@@ -208,6 +221,8 @@ const AdvisorBoard = ({ active }: { active: boolean }) => {
         `${exampleDeals.records.length} bundled example records are ready; choose a folder to use your own dataset.`,
     );
     const [validationBoard, setValidationBoard] = useState<ValidationBoardInfo | null>(null);
+    const [pendingCopiedBoard, setPendingCopiedBoard] = useState<AdvisorBoardTransfer | null>(null);
+    const [copiedOpeningLead, setCopiedOpeningLead] = useState("");
     const [showValidationRemainingCards, setShowValidationRemainingCards] = useState(false);
     const [editingValidationBoard, setEditingValidationBoard] = useState(false);
     const [validationEditorHands, setValidationEditorHands] = useState<Record<Direction, string>>(emptyHandDraft);
@@ -249,13 +264,46 @@ const AdvisorBoard = ({ active }: { active: boolean }) => {
         validationDdsController.current = null;
         controller?.abort();
     };
-    const disposeValidationDdsSession = (): void => {
-        cancelValidationDdsTurn();
+    const disposeValidationDdsSession = useCallback((): void => {
+        const controller = validationDdsController.current;
+        validationDdsController.current = null;
+        controller?.abort();
         validationHybridDecisionCheckpoints.current = [];
         const current = validationDdsSession.current;
         validationDdsSession.current = null;
         current?.analysis.dispose();
-    };
+    }, []);
+
+    useEffect(() => {
+        if (boardToCopy === null) return;
+        const request = ddsAdvisorRequest.current;
+        ddsAdvisorRequest.current = null;
+        request?.controller.abort();
+        const ddsSession = ddsAdvisorSession.current;
+        ddsAdvisorSession.current = null;
+        ddsSession?.analysis.dispose();
+        disposeValidationDdsSession();
+        validationFullInformation.current = null;
+        setValidationHybridActive(false);
+        setValidationHybridStatus("");
+        setDdsAutoEnabled(false);
+        setDdsError(null);
+        setDdsView(null);
+        setDdsPendingHistory(null);
+        setShowValidationRemainingCards(false);
+        setEditingValidationBoard(false);
+        setValidationEditorError("");
+        setValidationBoard(null);
+        setSelectedValidationRecordId("");
+        setInput(null);
+        setHistory([]);
+        setView(null);
+        setPaused(false);
+        setError(null);
+        setPendingCopiedBoard(boardToCopy);
+        setCopiedOpeningLead("");
+        setValidationStatus("Board copied from Solver / Challenge. Choose the opening lead to test.");
+    }, [boardToCopy, disposeValidationDdsSession]);
     const observation = useMemo(() => input === null ? null : buildObservation(input, history), [input, history]);
     const validationEditorHandsResult = useMemo(() => {
         if (!editingValidationBoard) return { hands: null, error: null };
@@ -303,6 +351,10 @@ const AdvisorBoard = ({ active }: { active: boolean }) => {
     const visibleValidationDeals = matchingValidationDeals.visible;
     const selectedValidationDealIsVisible = visibleValidationDeals.some((option) =>
         option.recordId === selectedValidationRecordId);
+    const copiedBoardOpeningLeader = pendingCopiedBoard === null
+        ? null : nextPlayer(pendingCopiedBoard.contract.declarer);
+    const copiedBoardLeadOptions = copiedBoardOpeningLeader === null || pendingCopiedBoard === null
+        ? [] : cardsInHand(pendingCopiedBoard.hands[copiedBoardOpeningLeader]);
     const trickHistory = useMemo(() => {
         if (input === null) return [];
         return Array.from({ length: Math.ceil(history.length / 4) }, (_, index) => {
@@ -718,6 +770,65 @@ const AdvisorBoard = ({ active }: { active: boolean }) => {
         });
     };
 
+    const loadCopiedBoard = async (): Promise<void> => {
+        const copied = pendingCopiedBoard;
+        if (copied === null || validationBusy || validationHybridActive) return;
+
+        const openingLeader = nextPlayer(copied.contract.declarer);
+        const selectedLead = parseCardOwnerOption(copiedOpeningLead);
+        if (selectedLead === null || selectedLead.seat !== openingLeader) {
+            setError(`Choose an opening lead held by ${openingLeader}, the declarer's left-hand opponent.`);
+            return;
+        }
+        const openingLeadCard = copiedBoardLeadOptions.find((card) =>
+            cardOptionValue(card) === `${selectedLead.suit}|${selectedLead.rank}`);
+        if (openingLeadCard === undefined) {
+            setError(`The selected opening lead is not held by ${openingLeader}.`);
+            return;
+        }
+
+        setValidationBusy(true);
+        setError(null);
+        setValidationStatus("Preparing the copied board for single-dummy testing...");
+        try {
+            const auction = parseAuction(copied.auction ?? "", copied.dealer);
+            const context = normalizeAdvisorContext({
+                ...createAdvisorContext(),
+                dealer: copied.dealer,
+                vulnerability: copied.vulnerability,
+                auction,
+            }, copied.contract);
+            const hands = cloneHands(copied.hands);
+            const dealId = `local-${await getValidationDealId(hands)}`;
+            const selection: ValidationSelection = {
+                sample: {
+                    dealId,
+                    contract: { ...copied.contract },
+                    declarerHand: hands[copied.contract.declarer],
+                    dummyHand: hands[getDummy(copied.contract.declarer)],
+                    context,
+                    auction: auction.map((entry) => entry.call),
+                    openingLead: { player: openingLeader, card: openingLeadCard },
+                    eligibleDeals: 1,
+                },
+                fullInformation: { hands },
+            };
+            applyValidationSelection(selection, dealId, false, `local:${dealId}`);
+            setPendingCopiedBoard(null);
+            setCopiedOpeningLead("");
+            setValidationStatus(
+                `Loaded copied ${formatContract(copied.contract)} board after ` +
+                `${formatCard(openingLeadCard)}. The advisor receives only declarer/dummy hands and public context.`,
+            );
+        } catch (failure: unknown) {
+            const message = messageFor(failure);
+            setError(message);
+            setValidationStatus(`Could not load the copied board: ${message}`);
+        } finally {
+            setValidationBusy(false);
+        }
+    };
+
     const loadSelectedValidationDeal = async (): Promise<void> => {
         if (validationBusy || validationHybridActive) return;
         const index = validationDealIndex;
@@ -1054,20 +1165,73 @@ const AdvisorBoard = ({ active }: { active: boolean }) => {
                     multiple
                     hidden
                     aria-label="Local prepared validation dataset files"
-                    disabled={validationHybridActive}
+                    disabled={validationHybridActive || pendingCopiedBoard !== null}
                     onChange={onValidationFolderChange}
                 />
                 <div className="play-controls">
-                    <button type="button" disabled={validationBusy || validationHybridActive} onClick={chooseValidationFolder}>Choose prepared dataset folder</button>
-                    <button type="button" disabled={validationBusy || validationHybridActive}
+                    <button type="button" disabled={validationBusy || validationHybridActive || pendingCopiedBoard !== null} onClick={chooseValidationFolder}>Choose prepared dataset folder</button>
+                    <button type="button" disabled={validationBusy || validationHybridActive || pendingCopiedBoard !== null}
                         onClick={() => { void pickValidationBoard(); }}>Pick random validation board</button>
                 </div>
+                {pendingCopiedBoard !== null && copiedBoardOpeningLeader !== null && (
+                    <div className="advisor-validation-selection advisor-copied-board">
+                        <h3>Copied board ready</h3>
+                        <p className="advisor-copied-contract">{formatContract(pendingCopiedBoard.contract)}</p>
+                        <p>
+                            Declarer {pendingCopiedBoard.contract.declarer} · {pendingCopiedBoard.dealer} dealer ·
+                            {" "}{vulnerabilityLabels[pendingCopiedBoard.vulnerability]}
+                        </p>
+                        <p className="advisor-copied-auction">
+                            Auction: <code>{pendingCopiedBoard.auction ?? "No complete matching auction copied."}</code>
+                        </p>
+                        <p className="advisor-help">
+                            Choose the opening lead from {copiedBoardOpeningLeader} to start after the lead.
+                            The full deal stays local for validation; the advisor sees only declarer/dummy
+                            hands and public context.
+                        </p>
+                        <label htmlFor="advisor-copied-opening-lead">
+                            Opening lead held by {copiedBoardOpeningLeader}
+                            <select
+                                id="advisor-copied-opening-lead"
+                                value={copiedOpeningLead}
+                                disabled={validationBusy || validationHybridActive}
+                                onChange={(event) => setCopiedOpeningLead(event.currentTarget.value)}
+                            >
+                                <option value="">Choose the opening lead to test</option>
+                                {copiedBoardLeadOptions.map((card) => (
+                                    <option
+                                        key={cardOwnerOption(copiedBoardOpeningLeader, card)}
+                                        value={cardOwnerOption(copiedBoardOpeningLeader, card)}
+                                    >
+                                        {formatCard(card)}
+                                    </option>
+                                ))}
+                            </select>
+                        </label>
+                        <div className="play-controls">
+                            <button
+                                type="button"
+                                disabled={validationBusy || validationHybridActive || copiedOpeningLead === ""}
+                                onClick={() => { void loadCopiedBoard(); }}
+                            >
+                                Load copied board
+                            </button>
+                            <button
+                                type="button"
+                                disabled={validationBusy || validationHybridActive}
+                                onClick={() => setPendingCopiedBoard(null)}
+                            >
+                                Cancel
+                            </button>
+                        </div>
+                    </div>
+                )}
                 {validationDealIndex !== null && (
                     <div className="advisor-validation-selection">
                         <label className="advisor-validation-search" htmlFor="advisor-validation-search">
                             Search by contract, deal ID, auction, or opening lead
                             <input id="advisor-validation-search" type="search" value={validationDealFilter}
-                                disabled={validationBusy || validationHybridActive}
+                                disabled={validationBusy || validationHybridActive || pendingCopiedBoard !== null}
                                 onChange={(event) => setValidationDealFilter(event.currentTarget.value)}
                                 placeholder="For example: 2S, an auction, or a deal ID prefix" autoComplete="off" />
                         </label>
@@ -1079,7 +1243,8 @@ const AdvisorBoard = ({ active }: { active: boolean }) => {
                             Validation board
                             <select id="advisor-validation-deal"
                                 value={selectedValidationDealIsVisible ? selectedValidationRecordId : ""}
-                                disabled={validationBusy || validationHybridActive || matchingValidationDeals.count === 0}
+                                disabled={validationBusy || validationHybridActive || pendingCopiedBoard !== null ||
+                                    matchingValidationDeals.count === 0}
                                 onChange={(event) => setSelectedValidationRecordId(event.currentTarget.value)}>
                                 <option value="">Choose a matching board scenario</option>
                                 {visibleValidationDeals.map((option) => (
@@ -1093,7 +1258,8 @@ const AdvisorBoard = ({ active }: { active: boolean }) => {
                         </label>
                         <div className="play-controls">
                             <button type="button"
-                                disabled={validationBusy || validationHybridActive || !selectedValidationDealIsVisible}
+                                disabled={validationBusy || validationHybridActive || pendingCopiedBoard !== null ||
+                                    !selectedValidationDealIsVisible}
                                 onClick={() => { void loadSelectedValidationDeal(); }}>
                                 Load selected board
                             </button>
@@ -1121,7 +1287,7 @@ const AdvisorBoard = ({ active }: { active: boolean }) => {
                     Deal ID: <code>{validationBoard.dealId}</code>
                     {validationBoard.edited && <> (edited from <code>{validationBoard.sourceDealId}</code>)</>}.
                     {formatContract(validationBoard.contract)}; opening lead {formatPlayedCard(validationBoard.openingLead)}.
-                    Auction: {validationBoard.auction}. The advisor receives only declarer/dummy hands and public context; actual defender hands stay separate and are shown only when the validation reveal is enabled.
+                    Auction: {validationBoard.auction || "Not provided"}. The advisor receives only declarer/dummy hands and public context; actual defender hands stay separate and are shown only when the validation reveal is enabled.
                 </p>}
                 {validationBoard !== null && <p className="advisor-help">
                     Interactive hybrid play starts from the recorded opening lead. You choose cards for declarer/dummy using the model's advice; DDS sees the full deal and automatically chooses every defender card. The model still receives only the two visible hands and public play.
@@ -1256,7 +1422,7 @@ const AdvisorBoard = ({ active }: { active: boolean }) => {
                 )}
             </section>
             {error !== null && <p className="advisor-error" role="alert">{error}</p>}
-            {input === null ? (
+            {input === null && pendingCopiedBoard === null ? (
                 <form className="panel advisor-setup" onSubmit={start}>
                     <h2>Enter the two visible hands</h2>
                     <p>Use Spades.Hearts.Diamonds.Clubs notation, T for ten, and - for a void. Each original hand must contain 13 cards.</p>
@@ -1299,7 +1465,7 @@ const AdvisorBoard = ({ active }: { active: boolean }) => {
                     </div>
                     <p className="advisor-help">Loads a random bundled deal with its dealer, vulnerability and complete auction. No defender hand is exposed to the advisor.</p>
                 </form>
-            ) : observation !== null && (
+            ) : input === null ? null : observation !== null && (
                 <div className="panel advisor-play">
                     <div className="play-heading">
                         <div>

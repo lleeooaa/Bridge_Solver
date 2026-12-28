@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
     assessDeal,
     cloneHands,
@@ -25,7 +25,8 @@ import {
     type Suit,
 } from "./bridge";
 import PlayBoard, { type PlayMode } from "./PlayBoard";
-import AdvisorBoard from "./AdvisorBoard";
+import AdvisorBoard, { type AdvisorBoardTransfer } from "./AdvisorBoard";
+import AuctionPanel, { type AuctionPanelSnapshot } from "./AuctionPanel";
 
 /** Optional callback used to prove a contract and return a complete optimal line. */
 interface AppProps {
@@ -158,6 +159,14 @@ const syncValidDrafts = (
 /** Renders the deal builder and submits valid deals to the optional solver callback. */
 const App = ({ onSolve, createAnalysisSession }: AppProps) => {
     const [workspaceMode, setWorkspaceMode] = useState<"double-dummy" | "advisor">("double-dummy");
+    const [advisorBoardTransfer, setAdvisorBoardTransfer] = useState<AdvisorBoardTransfer | null>(null);
+    const [auctionPanelSnapshot, setAuctionPanelSnapshot] = useState<AuctionPanelSnapshot>({
+        hands: null,
+        dealer: "North",
+        vulnerability: "unknown",
+        auction: null,
+        auctionContract: null,
+    });
     const [hands, setHands] = useState<Hands>(() => createEmptyHands());
     const [drafts, setDrafts] = useState<Record<Direction, string>>(emptyDrafts);
     const [activeHand, setActiveHand] = useState<Direction>("North");
@@ -174,6 +183,9 @@ const App = ({ onSolve, createAnalysisSession }: AppProps) => {
     } | null>(null);
     const playVersion = useRef(0);
     const solveAbortController = useRef<AbortController | null>(null);
+    const reportAuctionPanelSnapshot = useCallback((snapshot: AuctionPanelSnapshot): void => {
+        setAuctionPanelSnapshot(snapshot);
+    }, []);
 
     useEffect(
         () => () => {
@@ -242,6 +254,11 @@ const App = ({ onSolve, createAnalysisSession }: AppProps) => {
         value: Contract[K],
     ) => {
         setContract((current) => ({ ...current, [field]: value }));
+        resetSolveState();
+    };
+
+    const applyAuctionContract = (nextContract: Contract) => {
+        setContract(nextContract);
         resetSolveState();
     };
 
@@ -400,6 +417,25 @@ const App = ({ onSolve, createAnalysisSession }: AppProps) => {
         setWorkspaceMode(mode);
     };
 
+    const copyBoardToAdvisor = (): void => {
+        const generatedContract = auctionPanelSnapshot.auctionContract;
+        const auctionMatchesContract = auctionPanelSnapshot.hands === hands &&
+            auctionPanelSnapshot.auction !== null &&
+            generatedContract !== null &&
+            generatedContract.level === contract.level &&
+            generatedContract.strain === contract.strain &&
+            generatedContract.declarer === contract.declarer &&
+            generatedContract.doubling === contract.doubling;
+        setAdvisorBoardTransfer({
+            hands: cloneHands(hands),
+            contract: { ...contract },
+            dealer: auctionPanelSnapshot.dealer,
+            vulnerability: auctionPanelSnapshot.vulnerability,
+            auction: auctionMatchesContract ? auctionPanelSnapshot.auction : null,
+        });
+        selectWorkspace("advisor");
+    };
+
     /** Moves the replay back by one card without moving before the start. */
     const handlePreviousReplayStep = () => {
         setReplayStep((currentStep) => Math.max(0, currentStep - 1));
@@ -475,8 +511,8 @@ const App = ({ onSolve, createAnalysisSession }: AppProps) => {
                         <p className="eyebrow">BOARD WORKSPACE</p>
                         <h1 id="page-title">Set up a deal.</h1>
                         <p className="page-description">
-                            Enter all four hands and the final contract to prove whether it
-                            makes and replay a line of play.
+                            Enter all four hands, generate an auction, and confirm or adjust
+                            its final contract before solving and replaying the deal.
                         </p>
                     </div>
                     <div className="page-tag">
@@ -606,7 +642,7 @@ const App = ({ onSolve, createAnalysisSession }: AppProps) => {
                                                     <span className="suit-count">{assignedInSuit}</span>
                                                 </div>
                                                 <div className="rank-grid">
-                                                    {RANKS.map((rank) => {
+                                                    {[...RANKS].reverse().map((rank) => {
                                                         const owner = ownerByCard.get(`${suit}-${rank}`);
                                                         const isInActiveHand = owner === activeHand;
                                                         const rankLabel = RANK_NAMES[rank];
@@ -747,7 +783,7 @@ const App = ({ onSolve, createAnalysisSession }: AppProps) => {
                                             {SUITS.map((suit) => {
                                                 const display = SUIT_DISPLAY[suit];
                                                 const ranks =
-                                                    RANKS.filter((rank) =>
+                                                    [...RANKS].reverse().filter((rank) =>
                                                         hands[direction][suit].includes(rank),
                                                     ).join("") || "—";
 
@@ -768,10 +804,17 @@ const App = ({ onSolve, createAnalysisSession }: AppProps) => {
                     </section>
 
                     <aside className="side-column">
+                        <AuctionPanel
+                            hands={hands}
+                            isReady={isReady}
+                            onApplyContract={applyAuctionContract}
+                            onSnapshotChange={reportAuctionPanelSnapshot}
+                        />
+
                         <section className="panel contract-panel" aria-labelledby="contract-heading">
                             <div className="panel-heading compact-heading">
                                 <div>
-                                    <p className="panel-kicker">STEP 02 · CONTRACT</p>
+                                    <p className="panel-kicker">STEP 03 · CONTRACT</p>
                                     <h2 id="contract-heading">Set the contract</h2>
                                 </div>
                             </div>
@@ -873,7 +916,7 @@ const App = ({ onSolve, createAnalysisSession }: AppProps) => {
                         <section className="panel solve-panel" aria-labelledby="solve-heading">
                             <div className="panel-heading compact-heading">
                                 <div>
-                                    <p className="panel-kicker">STEP 03 · SOLVE</p>
+                                    <p className="panel-kicker">STEP 04 · SOLVE</p>
                                     <h2 id="solve-heading">Check the deal</h2>
                                 </div>
                                 <span
@@ -938,6 +981,16 @@ const App = ({ onSolve, createAnalysisSession }: AppProps) => {
                                     <span aria-hidden="true">♠</span>
                                 </button>
                             )}
+
+                            <button
+                                type="button"
+                                className="solve-button challenge-button"
+                                disabled={!isReady}
+                                onClick={copyBoardToAdvisor}
+                            >
+                                <span>Copy board to Single-dummy advisor</span>
+                                <span aria-hidden="true">→</span>
+                            </button>
 
                             {isSolving && (
                                 <button
@@ -1072,7 +1125,10 @@ const App = ({ onSolve, createAnalysisSession }: AppProps) => {
                 )}
                 </div>
                 <div id="advisor-panel" role="tabpanel" aria-labelledby="advisor-tab" hidden={workspaceMode !== "advisor"}>
-                    <AdvisorBoard active={workspaceMode === "advisor"} />
+                    <AdvisorBoard
+                        active={workspaceMode === "advisor"}
+                        boardToCopy={advisorBoardTransfer}
+                    />
                 </div>
             </main>
 

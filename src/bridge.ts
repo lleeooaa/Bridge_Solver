@@ -277,10 +277,10 @@ export const parseHandNotation = (value: string): HandParseResult => {
     return { ok: true, hand };
 };
 
-/** Formats a hand in Spades-Hearts-Diamonds-Clubs order, using dashes for voids. */
+/** Formats a hand in Spades-Hearts-Diamonds-Clubs order with descending ranks. */
 export const formatHand = (hand: Hand): string => {
     return SUITS.map((suit) => {
-        const ranks = RANKS.filter((rank) => hand[suit].includes(rank)).join("");
+        const ranks = [...RANKS].reverse().filter((rank) => hand[suit].includes(rank)).join("");
         return ranks.length > 0 ? ranks : "-";
     }).join(".");
 };

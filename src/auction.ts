@@ -1,0 +1,4259 @@
+import {
+    assessDeal,
+    DIRECTIONS,
+    RANKS,
+    SUITS,
+    type Direction,
+    type Hand,
+    type Hands,
+    type Rank,
+    type Contract,
+    type Doubling,
+    type Strain,
+    type Suit,
+} from "./bridge";
+import type { AuctionCallValue } from "./ai/context";
+import { nextPlayer } from "./play";
+
+type BidCode = "C" | "D" | "H" | "S" | "NT";
+type ContractBid = Exclude<AuctionCallValue, "P" | "X" | "XX">;
+
+export type AuctionRuleBasis = "handbook" | "inferred";
+export type AuctionCallConfidence = "judgment";
+
+type AuctionObligationKind = "none" | "answer" | "one-round" | "game";
+
+interface AuctionObligation {
+    readonly kind: AuctionObligationKind;
+    readonly source: ContractAuctionCall | undefined;
+    readonly mustContinue: boolean;
+    readonly explanation: string;
+}
+
+export interface PublicAuctionCall {
+    readonly player: Direction;
+    readonly call: AuctionCallValue;
+}
+
+export interface AuctionStep extends PublicAuctionCall {
+    readonly explanation: string;
+    readonly basis: AuctionRuleBasis;
+    readonly confidence?: AuctionCallConfidence;
+}
+
+export type AuctionDecision =
+    | {
+        readonly kind: "call";
+        readonly call: AuctionCallValue;
+        readonly explanation: string;
+        readonly basis: AuctionRuleBasis;
+        readonly confidence?: AuctionCallConfidence;
+    }
+    | {
+        readonly kind: "unsupported" | "ambiguous";
+        readonly message: string;
+    };
+
+export interface AuctionResult {
+    readonly status: "complete" | "passed-out" | "unsupported" | "ambiguous";
+    readonly dealer: Direction;
+    readonly calls: readonly AuctionStep[];
+    readonly contract: Contract | null;
+    readonly message: string;
+}
+
+export type ContractAuctionCall = PublicAuctionCall & { readonly call: ContractBid };
+
+export type AuctionPartnership = "NS" | "EW";
+export type AuctionForceKind = "one-round" | "game";
+export type AuctionInquiryKind =
+    | "stayman"
+    | "minor-suit-stayman"
+    | "transfer"
+    | "ogust"
+    | "gerber"
+    | "key-card"
+    | "fourth-suit-forcing"
+    | "new-minor-forcing";
+
+export interface AuctionForceState {
+    readonly kind: AuctionForceKind;
+    readonly source: ContractAuctionCall;
+    readonly responder: Direction | null;
+    readonly competitivePassAllowed: boolean;
+}
+
+export interface AuctionInquiryState {
+    readonly kind: AuctionInquiryKind;
+    readonly source: ContractAuctionCall;
+    readonly asker: Direction;
+    readonly responder: Direction;
+}
+
+export interface AuctionPartnershipState {
+    readonly force: AuctionForceState | null;
+    readonly inquiry: AuctionInquiryState | null;
+}
+
+export interface AuctionState {
+    readonly dealer: Direction;
+    readonly calls: readonly PublicAuctionCall[];
+    readonly bids: readonly ContractAuctionCall[];
+    readonly nextPlayer: Direction;
+    readonly consecutivePasses: number;
+    readonly hasContract: boolean;
+    readonly status: "active" | "complete";
+    readonly partnerships: Readonly<Record<AuctionPartnership, AuctionPartnershipState>>;
+}
+
+export type AuctionStateResolution =
+    | { readonly kind: "valid"; readonly state: AuctionState }
+    | { readonly kind: "invalid"; readonly message: string };
+
+interface AuctionContext {
+    readonly player: Direction;
+    readonly state: AuctionState;
+    readonly auction: readonly PublicAuctionCall[];
+    readonly bids: readonly ContractAuctionCall[];
+    readonly opening: ContractAuctionCall | undefined;
+    readonly latestBid: ContractAuctionCall | undefined;
+    readonly lastCall: PublicAuctionCall | undefined;
+    readonly lastAction: PublicAuctionCall | undefined;
+    readonly consecutivePasses: number;
+    readonly isCompetitive: boolean;
+    readonly obligation: AuctionObligation;
+}
+
+type AuctionContextResolution =
+    | { readonly kind: "valid"; readonly context: AuctionContext }
+    | { readonly kind: "invalid"; readonly message: string };
+
+type RuleResolution =
+    | { readonly kind: "matched"; readonly decision: AuctionDecision }
+    | { readonly kind: "not-applicable" };
+
+type SuitChoice =
+    | {
+        readonly kind: "selected";
+        readonly suit: Suit;
+        readonly basis?: AuctionRuleBasis;
+        readonly tieBreak?: "suit-quality" | "suit-order";
+    }
+    | { readonly kind: "none" }
+    | { readonly kind: "ambiguous"; readonly message: string };
+
+const BID_SUITS = ["clubs", "diamonds", "hearts", "spades"] as const;
+interface SuitChoicePolicy {
+    readonly equalLength: "bridge-order" | "higher" | "lower" | "ambiguous";
+    readonly qualityOverrideHcp?: number;
+    readonly excludedSuits?: readonly Suit[];
+}
+
+const SYSTEM_SUIT_ORDER: SuitChoicePolicy = {
+    equalLength: "bridge-order",
+};
+const QUALITY_AWARE_SUIT_ORDER: SuitChoicePolicy = {
+    equalLength: "bridge-order",
+    qualityOverrideHcp: 4,
+};
+const SUIT_CODES: Record<Suit, Exclude<BidCode, "NT">> = {
+    clubs: "C",
+    diamonds: "D",
+    hearts: "H",
+    spades: "S",
+};
+const BID_CODE_ORDER: readonly BidCode[] = ["C", "D", "H", "S", "NT"];
+const HCP_VALUES: Partial<Record<Rank, number>> = {
+    A: 4,
+    K: 3,
+    Q: 2,
+    J: 1,
+};
+
+const call = (
+    value: AuctionCallValue,
+    explanation: string,
+    basis: AuctionRuleBasis = "handbook",
+    confidence?: AuctionCallConfidence,
+): AuctionDecision => ({
+    kind: "call",
+    call: value,
+    explanation,
+    basis,
+    ...(confidence === undefined ? {} : { confidence }),
+});
+
+const unsupported = (message: string): AuctionDecision => ({
+    kind: "unsupported",
+    message,
+});
+
+const ambiguous = (message: string): AuctionDecision => ({
+    kind: "ambiguous",
+    message,
+});
+
+const bidCall = (level: number, suit: Suit): AuctionCallValue =>
+    `${level}${SUIT_CODES[suit]}` as AuctionCallValue;
+
+const ntCall = (level: number): AuctionCallValue =>
+    `${level}NT` as AuctionCallValue;
+
+const gameCallForSuit = (suit: Suit): AuctionCallValue =>
+    bidCall(suit === "clubs" || suit === "diamonds" ? 5 : 4, suit);
+
+const suitForCall = (value: AuctionCallValue): Suit | null => {
+    switch (value.slice(1)) {
+        case "C":
+            return "clubs";
+        case "D":
+            return "diamonds";
+        case "H":
+            return "hearts";
+        case "S":
+            return "spades";
+        default:
+            return null;
+    }
+};
+
+const isBid = (value: AuctionCallValue): value is ContractBid =>
+    /^[1-7](C|D|H|S|NT)$/.test(value);
+
+const bidOrder = (value: AuctionCallValue): number | null => {
+    if (!isBid(value)) return null;
+    const level = Number(value[0]);
+    const strain = value.slice(1) as BidCode;
+    const strainIndex = BID_CODE_ORDER.indexOf(strain);
+    return strainIndex < 0 ? null : (level - 1) * BID_CODE_ORDER.length + strainIndex;
+};
+
+const lastContractBid = (
+    auction: readonly PublicAuctionCall[],
+): PublicAuctionCall & { readonly call: ContractBid } | undefined =>
+    [...auction].reverse().find(
+        (entry): entry is PublicAuctionCall & { readonly call: ContractBid } => isBid(entry.call),
+    );
+
+const lastNonPassCall = (
+    auction: readonly PublicAuctionCall[],
+): PublicAuctionCall | undefined =>
+    [...auction].reverse().find((entry) => entry.call !== "P");
+
+const isLegalCall = (
+    player: Direction,
+    proposed: AuctionCallValue,
+    auction: readonly PublicAuctionCall[],
+): boolean => {
+    const previousCall = lastNonPassCall(auction);
+    const previousBid = lastContractBid(auction);
+
+    if (proposed === "P") return true;
+    if (proposed === "X") {
+        return previousBid !== undefined &&
+            previousCall?.call !== "X" &&
+            previousCall?.call !== "XX" &&
+            !samePartnership(player, previousBid.player);
+    }
+    if (proposed === "XX") {
+        return previousCall?.call === "X" &&
+            !samePartnership(player, previousCall.player) &&
+            previousBid !== undefined &&
+            samePartnership(player, previousBid.player);
+    }
+
+    if (previousBid === undefined) return true;
+    const previousOrder = bidOrder(previousBid.call);
+    const proposedOrder = bidOrder(proposed);
+    return previousOrder !== null && proposedOrder !== null && proposedOrder > previousOrder;
+};
+
+const minimumLegalBid = (
+    suit: Suit,
+    precedingBid: AuctionCallValue,
+    minimumLevel = 1,
+): AuctionCallValue | null => {
+    const precedingOrder = bidOrder(precedingBid);
+    if (precedingOrder === null) return null;
+
+    for (let level = minimumLevel; level <= 7; level += 1) {
+        const candidate = bidCall(level, suit);
+        const candidateOrder = bidOrder(candidate);
+        if (candidateOrder !== null && candidateOrder > precedingOrder) return candidate;
+    }
+
+    return null;
+};
+
+const minimumNotrumpBid = (
+    precedingBid: AuctionCallValue,
+    minimumLevel = 1,
+): AuctionCallValue | null => {
+    const precedingOrder = bidOrder(precedingBid);
+    if (precedingOrder === null) return null;
+    for (let level = minimumLevel; level <= 7; level += 1) {
+        const candidate = ntCall(level);
+        const candidateOrder = bidOrder(candidate);
+        if (candidateOrder !== null && candidateOrder > precedingOrder) return candidate;
+    }
+    return null;
+};
+
+const highCardPoints = (hand: Readonly<Record<Suit, readonly Rank[]>>): number =>
+    SUITS.reduce(
+        (total, suit) =>
+            total +
+            hand[suit].reduce((suitTotal, rank) => suitTotal + (HCP_VALUES[rank] ?? 0), 0),
+        0,
+    );
+
+const topHonorCount = (
+    hand: Readonly<Record<Suit, readonly Rank[]>>,
+    suit: Suit,
+): number => hand[suit].filter((rank) => rank === "A" || rank === "K" || rank === "Q").length;
+
+const suitLength = (
+    hand: Readonly<Record<Suit, readonly Rank[]>>,
+    suit: Suit,
+): number => hand[suit].length;
+
+const suitHighCardPoints = (
+    hand: Readonly<Record<Suit, readonly Rank[]>>,
+    suit: Suit,
+): number => hand[suit].reduce(
+    (total, rank) => total + (HCP_VALUES[rank] ?? 0),
+    0,
+);
+
+const hasStopper = (
+    hand: Readonly<Record<Suit, readonly Rank[]>>,
+    suit: Suit,
+): boolean => {
+    const ranks = new Set(hand[suit]);
+    const length = hand[suit].length;
+    return ranks.has("A") ||
+        (ranks.has("K") && length >= 2) ||
+        (ranks.has("Q") && (ranks.has("J") || length >= 3)) ||
+        (ranks.has("J") && ranks.has("T") && length >= 3);
+};
+
+const isBalanced = (hand: Readonly<Record<Suit, readonly Rank[]>>): boolean => {
+    const shape = SUITS.map((suit) => suitLength(hand, suit))
+        .sort((left, right) => right - left)
+        .join("");
+    return ["4333", "4432", "5332"].includes(shape);
+};
+
+const is4333 = (hand: Readonly<Record<Suit, readonly Rank[]>>): boolean =>
+    SUITS.map((suit) => suitLength(hand, suit))
+        .sort((left, right) => right - left)
+        .join("") === "4333";
+
+const samePartnership = (left: Direction, right: Direction): boolean =>
+    DIRECTIONS.indexOf(left) % 2 === DIRECTIONS.indexOf(right) % 2;
+
+const isCompetitiveAuction = (
+    auction: readonly PublicAuctionCall[],
+    firstBid: PublicAuctionCall & { readonly call: ContractBid },
+): boolean => auction.some((entry) =>
+    entry.call === "X" || entry.call === "XX" ||
+    (isBid(entry.call) && !samePartnership(entry.player, firstBid.player)),
+);
+
+const isGameContract = (value: AuctionCallValue): boolean => {
+    if (!isBid(value)) return false;
+    const strain = value.slice(1);
+    const gameLevel = strain === "NT" ? 3 :
+        strain === "H" || strain === "S" ? 4 : 5;
+    return Number(value[0]) >= gameLevel;
+};
+
+const partnershipFor = (player: Direction): AuctionPartnership =>
+    DIRECTIONS.indexOf(player) % 2 === 0 ? "NS" : "EW";
+
+const createEmptyPartnershipState = (): AuctionPartnershipState => ({
+    force: null,
+    inquiry: null,
+});
+
+export const createAuctionState = (dealer: Direction): AuctionState => ({
+    dealer,
+    calls: [],
+    bids: [],
+    nextPlayer: dealer,
+    consecutivePasses: 0,
+    hasContract: false,
+    status: "active",
+    partnerships: {
+        NS: createEmptyPartnershipState(),
+        EW: createEmptyPartnershipState(),
+    },
+});
+
+const deriveForceFromCall = (
+    state: AuctionState,
+    source: ContractAuctionCall,
+): AuctionForceState | null => {
+    const opening = state.bids[0];
+    if (opening === undefined ||
+        !samePartnership(opening.player, source.player) ||
+        opening.player === source.player ||
+        state.bids.some((entry) =>
+            samePartnership(entry.player, opening.player) && entry.player !== opening.player,
+        )) {
+        return null;
+    }
+
+    const openingSuit = suitForCall(opening.call);
+    const responseSuit = suitForCall(source.call);
+    const openingLevel = Number(opening.call[0]);
+    const responseLevel = Number(source.call[0]);
+    const isMajorOpening = openingSuit === "hearts" || openingSuit === "spades";
+    const isTwoOverOne = openingLevel === 1 && isMajorOpening &&
+        responseLevel === 2 && responseSuit !== null && responseSuit !== openingSuit;
+    const isStrongMinorTwoOverOne = opening.call === "1D" && source.call === "2C";
+    const isJacobyTwoNotrump = isMajorOpening && source.call === "2NT";
+    const isSplinter = isMajorOpening && responseSuit !== null &&
+        responseSuit !== openingSuit &&
+        ((openingSuit === "hearts" && source.call === "3S") ||
+            (openingSuit === "spades" && source.call === "3H") ||
+            source.call === "4C" || source.call === "4D");
+
+    if (isTwoOverOne || isStrongMinorTwoOverOne || isJacobyTwoNotrump || isSplinter) {
+        return { kind: "game", source, responder: null, competitivePassAllowed: false };
+    }
+
+    const isNewSuitResponse = responseLevel === 1 &&
+        responseSuit !== null && responseSuit !== openingSuit;
+    const isForcingOneNotrump = isMajorOpening && source.call === "1NT";
+    const isInvertedMinorRaise = (opening.call === "1C" && source.call === "2C") ||
+        (opening.call === "1D" && source.call === "2D");
+    const isWeakTwoNewSuit = openingLevel === 2 && openingSuit !== null &&
+        responseSuit !== null && responseSuit !== openingSuit;
+
+    if (isNewSuitResponse || isForcingOneNotrump || isInvertedMinorRaise || isWeakTwoNewSuit) {
+        return {
+            kind: "one-round",
+            source,
+            responder: opening.player,
+            competitivePassAllowed: false,
+        };
+    }
+    return null;
+};
+
+const deriveInquiryKind = (
+    state: AuctionState,
+    source: ContractAuctionCall,
+): AuctionInquiryKind | null => {
+    const teamBids = state.bids.filter((entry) => samePartnership(entry.player, source.player));
+    const firstTeamBid = teamBids[0];
+    if (firstTeamBid === undefined) return null;
+
+    const openingIndex = state.calls.indexOf(firstTeamBid);
+    const opposingInterference = state.calls
+        .slice(openingIndex + 1)
+        .some((entry) => !samePartnership(entry.player, source.player) && entry.call !== "P");
+    if (opposingInterference) return null;
+
+    const openingSuit = suitForCall(firstTeamBid.call);
+    const lastTeamBid = teamBids[teamBids.length - 1];
+    const previousTeamBid = teamBids[teamBids.length - 2];
+    const isFirstResponse = teamBids.length === 1 && firstTeamBid.player !== source.player;
+    const isOneNotrumpInquiry = isFirstResponse && firstTeamBid.call === "1NT" &&
+        (source.call === "2C" || source.call === "2S" ||
+            source.call === "2D" || source.call === "2H" ||
+            source.call === "4D" || source.call === "4H");
+    const isTwoNotrumpInquiry = isFirstResponse && firstTeamBid.call === "2NT" &&
+        (source.call === "3C" || source.call === "3D" || source.call === "3H");
+    const isOgustInquiry = isFirstResponse && openingSuit !== null &&
+        Number(firstTeamBid.call[0]) === 2 &&
+        (openingSuit === "diamonds" || openingSuit === "hearts" || openingSuit === "spades") &&
+        source.call === "2NT";
+    const isGerberInquiry = source.call === "4C" &&
+        ((teamBids.length === 1 && lastTeamBid?.call === "1NT") ||
+            (isFirstResponse && firstTeamBid.call === "2NT") ||
+            (teamBids.length >= 3 && lastTeamBid?.call === "2NT" &&
+                previousTeamBid?.call === "2D" &&
+                teamBids[teamBids.length - 3]?.call === "2C"));
+
+    const teamSuitCallers = new Map<Suit, Set<Direction>>();
+    for (const entry of teamBids) {
+        const suit = suitForCall(entry.call);
+        if (suit === null) continue;
+        const callers = teamSuitCallers.get(suit) ?? new Set<Direction>();
+        callers.add(entry.player);
+        teamSuitCallers.set(suit, callers);
+    }
+    const hasAgreedSuit = [...teamSuitCallers.values()].some((callers) => callers.size >= 2);
+    const completedTexasTransfer = source.call === "4NT" &&
+        (lastTeamBid?.call === "4H" || lastTeamBid?.call === "4S") &&
+        previousTeamBid !== undefined &&
+        ((lastTeamBid.call === "4H" && previousTeamBid.call === "4D") ||
+            (lastTeamBid.call === "4S" && previousTeamBid.call === "4H"));
+    const isKeycardInquiry = source.call === "4NT" && (hasAgreedSuit || completedTexasTransfer);
+    const recentTeamBids = teamBids.slice(-3);
+    const isFourthSuitInquiry = suitForCall(source.call) !== null &&
+        recentTeamBids.length === 3 &&
+        new Set(recentTeamBids.map((entry) => suitForCall(entry.call)).filter(
+            (suit): suit is Suit => suit !== null,
+        )).size === 3 &&
+        !recentTeamBids.some((entry) => suitForCall(entry.call) === suitForCall(source.call));
+    const newMinor = suitForCall(source.call);
+    const isNewMinorInquiry = (newMinor === "clubs" || newMinor === "diamonds") &&
+        teamBids.length >= 3 &&
+        (lastTeamBid?.call === "1NT" || lastTeamBid?.call === "2NT" ||
+            (suitForCall(lastTeamBid?.call ?? "P") === openingSuit &&
+                Number(lastTeamBid?.call[0]) === 2)) &&
+        !teamBids.some((entry) => suitForCall(entry.call) === newMinor);
+
+    if (isOgustInquiry) return "ogust";
+    if (isOneNotrumpInquiry) {
+        if (source.call === "2S") return "minor-suit-stayman";
+        if (source.call === "2C") return "stayman";
+        return "transfer";
+    }
+    if (isTwoNotrumpInquiry) {
+        if (source.call === "3C") return "stayman";
+        return "transfer";
+    }
+    if (isGerberInquiry) return "gerber";
+    if (isKeycardInquiry) return "key-card";
+    if (isFourthSuitInquiry) return "fourth-suit-forcing";
+    if (isNewMinorInquiry) return "new-minor-forcing";
+    return null;
+};
+
+const isPassBlockedByObligation = (state: AuctionState, player: Direction): boolean => {
+    const partnership = state.partnerships[partnershipFor(player)];
+    if (partnership.inquiry?.responder === player) return true;
+    const force = partnership.force;
+    return force !== null &&
+        (force.kind === "game" || force.responder === player) &&
+        !force.competitivePassAllowed;
+};
+
+export const advanceAuctionState = (
+    state: AuctionState,
+    entry: PublicAuctionCall,
+): AuctionStateResolution => {
+    if (state.status === "complete") {
+        return { kind: "invalid", message: "The supplied auction is already complete." };
+    }
+    if (entry.player !== state.nextPlayer) {
+        return { kind: "invalid", message: "Auction calls must follow the clockwise order of the four seats." };
+    }
+    if (!isLegalCall(entry.player, entry.call, state.calls)) {
+        return {
+            kind: "invalid",
+            message: `The supplied ${entry.call} by ${entry.player} is not legal at that point in the auction.`,
+        };
+    }
+    if (entry.call === "P" && isPassBlockedByObligation(state, entry.player)) {
+        return {
+            kind: "invalid",
+            message: "Passing would violate an outstanding forcing call or inquiry.",
+        };
+    }
+
+    const contractCall = isBid(entry.call)
+        ? { player: entry.player, call: entry.call }
+        : null;
+    const recordedCall: PublicAuctionCall = contractCall ?? {
+        player: entry.player,
+        call: entry.call,
+    };
+    const calls = [...state.calls, recordedCall];
+    const bids = contractCall === null ? state.bids : [...state.bids, contractCall];
+    const partnerships: Record<AuctionPartnership, AuctionPartnershipState> = {
+        NS: { ...state.partnerships.NS },
+        EW: { ...state.partnerships.EW },
+    };
+
+    for (const partnership of ["NS", "EW"] as const) {
+        const current = partnerships[partnership];
+        let force = current.force !== null &&
+            ((current.force.kind === "one-round" && current.force.responder === entry.player) ||
+                (current.force.kind === "game" && contractCall !== null &&
+                    samePartnership(entry.player, current.force.source.player) &&
+                    isGameContract(contractCall.call)))
+            ? null
+            : current.force;
+        if (force !== null) {
+            if (contractCall !== null && samePartnership(entry.player, force.source.player)) {
+                force = { ...force, competitivePassAllowed: false };
+            } else if (!samePartnership(entry.player, force.source.player) && entry.call !== "P") {
+                force = { ...force, competitivePassAllowed: true };
+            }
+        }
+        const inquiry = current.inquiry?.responder === entry.player ? null : current.inquiry;
+        partnerships[partnership] = { force, inquiry };
+    }
+
+    if (contractCall !== null) {
+        const newForce = deriveForceFromCall(state, contractCall);
+        if (newForce !== null) {
+            const partnership = partnershipFor(contractCall.player);
+            const existing = partnerships[partnership].force;
+            if (existing === null ||
+                (existing.kind === "one-round" && newForce.kind === "game")) {
+                partnerships[partnership] = { ...partnerships[partnership], force: newForce };
+            }
+        }
+
+        const inquiryKind = deriveInquiryKind(state, contractCall);
+        if (inquiryKind !== null) {
+            const partnership = partnershipFor(contractCall.player);
+            partnerships[partnership] = {
+                ...partnerships[partnership],
+                inquiry: {
+                    kind: inquiryKind,
+                    source: contractCall,
+                    asker: contractCall.player,
+                    responder: nextPlayer(nextPlayer(contractCall.player)),
+                },
+            };
+        }
+    }
+
+    const consecutivePasses = entry.call === "P" ? state.consecutivePasses + 1 : 0;
+    const hasContract = state.hasContract || contractCall !== null;
+    const isComplete = consecutivePasses >= (hasContract ? 3 : 4);
+    return {
+        kind: "valid",
+        state: {
+            dealer: state.dealer,
+            calls,
+            bids,
+            nextPlayer: nextPlayer(entry.player),
+            consecutivePasses,
+            hasContract,
+            status: isComplete ? "complete" : "active",
+            partnerships,
+        },
+    };
+};
+
+const deriveAuctionObligation = (
+    player: Direction,
+    state: AuctionState,
+): AuctionObligation => {
+    const partnership = state.partnerships[partnershipFor(player)];
+    if (partnership.inquiry?.responder === player) {
+        return {
+            kind: "answer",
+            source: partnership.inquiry.source,
+            mustContinue: true,
+            explanation: `Answer partner's ${partnership.inquiry.source.call} ${partnership.inquiry.kind} inquiry.`,
+        };
+    }
+
+    const force = partnership.force;
+    if (force === null ||
+        (force.kind === "one-round" && force.responder !== player)) {
+        return {
+            kind: "none",
+            source: undefined,
+            mustContinue: false,
+            explanation: "No outstanding forcing call.",
+        };
+    }
+
+    return {
+        kind: force.kind,
+        source: force.source,
+        mustContinue: !force.competitivePassAllowed,
+        explanation: force.kind === "game"
+            ? force.competitivePassAllowed
+                ? "The game force remains active; interference permits a competitive pass without cancelling it."
+                : "Continue the game force until this partnership bids a game contract."
+            : force.competitivePassAllowed
+                ? "The one-round force remains active; interference permits a free pass this turn."
+                : "Answer partner's forcing call for one round.",
+    };
+};
+
+const createAuctionContext = (
+    player: Direction,
+    state: AuctionState,
+): AuctionContextResolution => {
+    if (state.status === "complete") {
+        return { kind: "invalid", message: "The supplied auction is already complete." };
+    }
+    if (state.nextPlayer !== player) {
+        return { kind: "invalid", message: "The requested player is not next to call in this auction." };
+    }
+
+    const opening = state.bids[0];
+    const latestBid = state.bids[state.bids.length - 1];
+    const lastCall = state.calls[state.calls.length - 1];
+    const lastAction = lastNonPassCall(state.calls);
+    return {
+        kind: "valid",
+        context: {
+            player,
+            state,
+            auction: state.calls,
+            bids: state.bids,
+            opening,
+            latestBid,
+            lastCall,
+            lastAction,
+            consecutivePasses: state.consecutivePasses,
+            isCompetitive: opening !== undefined && isCompetitiveAuction(state.calls, opening),
+            obligation: deriveAuctionObligation(player, state),
+        },
+    };
+};
+
+const chooseLongestSuit = (
+    hand: Readonly<Record<Suit, readonly Rank[]>>,
+    candidates: readonly Suit[],
+    label: string,
+    policy: SuitChoicePolicy = SYSTEM_SUIT_ORDER,
+): SuitChoice => {
+    const eligible = candidates.filter((suit) => !policy.excludedSuits?.includes(suit));
+    if (eligible.length === 0) return { kind: "none" };
+    const longest = Math.max(...eligible.map((suit) => suitLength(hand, suit)));
+    const tied = eligible.filter((suit) => suitLength(hand, suit) === longest);
+    if (tied.length === 1) {
+        const suit = tied[0];
+        return suit === undefined ? { kind: "none" } : { kind: "selected", suit, basis: "handbook" };
+    }
+
+    if (longest >= 5 && policy.qualityOverrideHcp !== undefined) {
+        const quality = tied
+            .map((suit) => ({ suit, points: suitHighCardPoints(hand, suit) }))
+            .sort((left, right) => right.points - left.points);
+        const best = quality[0];
+        const runnerUp = quality[1];
+        if (best !== undefined && runnerUp !== undefined &&
+            best.points - runnerUp.points >= policy.qualityOverrideHcp) {
+            return {
+                kind: "selected",
+                suit: best.suit,
+                basis: "inferred",
+                tieBreak: "suit-quality",
+            };
+        }
+    }
+
+    let preference = policy.equalLength;
+    if (preference === "bridge-order") {
+        preference = longest >= 5 ? "higher" : "lower";
+    }
+    if (preference === "ambiguous") {
+        return {
+            kind: "ambiguous",
+            message: `The ${label} has an unresolved tie between ${tied.join(" and ")}.`,
+        };
+    }
+
+    const ordered = [...tied].sort(
+        (left, right) => BID_SUITS.indexOf(left) - BID_SUITS.indexOf(right),
+    );
+    const selected = preference === "higher"
+        ? ordered[ordered.length - 1]
+        : ordered[0];
+    return selected === undefined
+        ? { kind: "none" }
+        : { kind: "selected", suit: selected, basis: "handbook", tieBreak: "suit-order" };
+};
+
+const suitTieBreakExplanation = (choice: SuitChoice): string => {
+    if (choice.kind !== "selected") return "";
+    if (choice.tieBreak === "suit-quality") return " The materially stronger suit takes priority.";
+    if (choice.tieBreak === "suit-order") return " Apply the equal-length suit-order rule.";
+    return "";
+};
+
+const chooseMajorOpening = (
+    hand: Readonly<Record<Suit, readonly Rank[]>>,
+): SuitChoice => {
+    const candidates = (["hearts", "spades"] as const).filter(
+        (suit) => suitLength(hand, suit) >= 5,
+    );
+    return chooseLongestSuit(hand, candidates, "major opening", QUALITY_AWARE_SUIT_ORDER);
+};
+
+const chooseMinorOpening = (
+    hand: Readonly<Record<Suit, readonly Rank[]>>,
+): SuitChoice => {
+    const clubs = suitLength(hand, "clubs");
+    const diamonds = suitLength(hand, "diamonds");
+    const majorsAreFourFour =
+        suitLength(hand, "hearts") === 4 && suitLength(hand, "spades") === 4;
+    const candidates: Suit[] = [];
+
+    if (clubs >= 3) candidates.push("clubs");
+    if (diamonds >= 4 || (diamonds === 3 && clubs === 2 && majorsAreFourFour)) {
+        candidates.push("diamonds");
+    }
+
+    if (candidates.length < 2) {
+        const suit = candidates[0];
+        return suit === undefined ? { kind: "none" } : { kind: "selected", suit };
+    }
+    if (clubs !== diamonds) {
+        return { kind: "selected", suit: clubs > diamonds ? "clubs" : "diamonds" };
+    }
+    if (clubs === 3) return { kind: "selected", suit: "clubs" };
+    if (clubs === 4 || clubs === 5) return { kind: "selected", suit: "diamonds" };
+    return {
+        kind: "ambiguous",
+        message: "The eligible minor suits are tied beyond the handbook's stated tie-breaks.",
+    };
+};
+
+const openingPass = (): AuctionDecision =>
+    call("P", "Pass with 0-11 HCP when no exact weak-two or seven-card preempt applies.");
+
+export const suggestOpeningCall = (
+    hand: Readonly<Record<Suit, readonly Rank[]>>,
+): AuctionDecision => {
+    const points = highCardPoints(hand);
+    const balanced = isBalanced(hand);
+
+    if (balanced && points >= 15 && points <= 17) {
+        return call("1NT", "Open 1NT with a balanced 15-17 HCP hand, including 5-3-3-2.");
+    }
+    if (balanced && points >= 20 && points <= 21) {
+        return call("2NT", "Open 2NT with a balanced 20-21 HCP hand.");
+    }
+    if (balanced && points >= 25 && points <= 27) {
+        return call("3NT", "Open 3NT with a balanced 25-27 HCP hand.");
+    }
+
+    if (points >= 6 && points <= 11) {
+        const sevenCardSuits = BID_SUITS.filter((suit) => suitLength(hand, suit) === 7);
+        if (sevenCardSuits.length > 0) {
+            const choice = chooseLongestSuit(hand, sevenCardSuits, "seven-card preempt", QUALITY_AWARE_SUIT_ORDER);
+            if (choice.kind === "ambiguous") return ambiguous(choice.message);
+            if (choice.kind === "selected") {
+                return call(
+                    bidCall(3, choice.suit),
+                    `Open a three-level preempt with exactly seven ${choice.suit} and 6-11 HCP.${suitTieBreakExplanation(choice)}`,
+                    choice.basis ?? "handbook",
+                );
+            }
+        }
+
+        const weakTwoSuits = (["diamonds", "hearts", "spades"] as const).filter(
+            (suit) => suitLength(hand, suit) === 6,
+        );
+        if (weakTwoSuits.length > 0) {
+            const choice = chooseLongestSuit(hand, weakTwoSuits, "weak-two opening", QUALITY_AWARE_SUIT_ORDER);
+            if (choice.kind === "ambiguous") return ambiguous(choice.message);
+            if (choice.kind === "selected") {
+                return call(
+                    bidCall(2, choice.suit),
+                    `Open a weak two with exactly six ${choice.suit} and 6-11 HCP.${suitTieBreakExplanation(choice)}`,
+                    choice.basis ?? "handbook",
+                );
+            }
+        }
+    }
+
+    if (points < 12) return openingPass();
+    if (points >= 22) {
+        return call("2C", "Open strong 2C with 22+ HCP; the handbook's winner-count trigger is not used.");
+    }
+
+    if (balanced && ((points >= 12 && points <= 14) || (points >= 18 && points <= 19))) {
+        const minor = chooseMinorOpening(hand);
+        if (minor.kind === "ambiguous") return ambiguous(minor.message);
+        if (minor.kind === "selected") {
+            return call(
+                bidCall(1, minor.suit),
+                `Open a minor with a balanced ${points}-HCP hand; plan a ${points <= 14 ? "1NT" : "2NT"} rebid.`,
+            );
+        }
+
+        const major = chooseMajorOpening(hand);
+        if (major.kind === "ambiguous") return ambiguous(major.message);
+        if (major.kind === "selected") {
+            return call(
+                bidCall(1, major.suit),
+                `No minor meets the opening requirements, so use the approved five-card-major fallback with ${points} HCP.${suitTieBreakExplanation(major)}`,
+                major.basis ?? "inferred",
+            );
+        }
+        return unsupported("The balanced-minor opening rule does not identify an eligible minor suit.");
+    }
+
+    const major = chooseMajorOpening(hand);
+    if (major.kind === "ambiguous") return ambiguous(major.message);
+    if (major.kind === "selected") {
+        return call(
+            bidCall(1, major.suit),
+            `Prefer the eligible ${major.suit} major opening over a minor suit.${suitTieBreakExplanation(major)}`,
+            major.basis ?? "handbook",
+        );
+    }
+
+    const minor = chooseMinorOpening(hand);
+    if (minor.kind === "ambiguous") return ambiguous(minor.message);
+    if (minor.kind === "selected") {
+        return call(bidCall(1, minor.suit), `Open the eligible ${minor.suit} minor.`);
+    }
+    return unsupported("No handbook opening rule identifies a natural one-level suit opening for this hand.");
+};
+
+const chooseResponseMajor = (
+    hand: Readonly<Record<Suit, readonly Rank[]>>,
+): SuitChoice => {
+    const candidates = (["hearts", "spades"] as const).filter(
+        (suit) => suitLength(hand, suit) >= 4,
+    );
+    return chooseLongestSuit(hand, candidates, "responder major response", QUALITY_AWARE_SUIT_ORDER);
+};
+
+const respondToOneMajor = (
+    hand: Readonly<Record<Suit, readonly Rank[]>>,
+    openingSuit: "hearts" | "spades",
+): AuctionDecision => {
+    const points = highCardPoints(hand);
+    const fit = suitLength(hand, openingSuit);
+
+    if (points <= 5) {
+        if (fit >= 4) {
+            return call(
+                bidCall(3, openingSuit),
+                `Make a preemptive jump raise with 0-5 HCP and four-card support for ${openingSuit}.`,
+            );
+        }
+        return call("P", "Pass with 0-5 HCP and no qualifying preemptive raise.");
+    }
+
+    if (points >= 13 && is4333(hand)) {
+        return call("3NT", "Show a 13+ HCP 4-3-3-3 hand directly in 3NT.");
+    }
+    if (points >= 13 && fit >= 4) {
+        return call("2NT", "Use Jacoby 2NT with 13+ HCP and four-card support.");
+    }
+    if (points >= 6 && points <= 9 && fit >= 3) {
+        return call(bidCall(2, openingSuit), "Raise the major with 6-9 HCP and three-card support.");
+    }
+    if (points >= 10 && points <= 12 && fit >= 3) {
+        return call("1NT", "Use forcing 1NT with 10-12 HCP and three-card major support.");
+    }
+
+    if (points >= 6 && points <= 12 && openingSuit === "hearts" && suitLength(hand, "spades") >= 4) {
+        return call("1S", "Show four or more spades at the one level.");
+    }
+    if (points >= 6 && points <= 12) {
+        return call("1NT", "Use forcing 1NT with 6-12 HCP when no higher-priority response applies.");
+    }
+
+    if (points >= 13) {
+        const sideSuits = BID_SUITS.filter(
+            (suit) => suit !== openingSuit && suitLength(hand, suit) >= 4,
+        );
+        const choice = chooseLongestSuit(hand, sideSuits, "2/1 response");
+        if (choice.kind === "ambiguous") return ambiguous(choice.message);
+        if (choice.kind === "selected") {
+            return call(
+                bidCall(2, choice.suit),
+                `Start a game-forcing 2/1 with 13+ HCP and four or more ${choice.suit}.${suitTieBreakExplanation(choice)}`,
+                "inferred",
+            );
+        }
+    }
+
+    return unsupported("The major-opening response is not covered by the implemented constructive rules.");
+};
+
+const respondToOneMinor = (
+    hand: Readonly<Record<Suit, readonly Rank[]>>,
+    openingSuit: "clubs" | "diamonds",
+): AuctionDecision => {
+    const points = highCardPoints(hand);
+    const fit = suitLength(hand, openingSuit);
+
+    if (points >= 0 && points <= 8 && fit >= 5) {
+        return call(bidCall(3, openingSuit), "Make a preemptive minor raise with 0-8 HCP and five-card support.");
+    }
+    if (points <= 5) return call("P", "Pass with 0-5 HCP and no five-card preemptive minor fit.");
+
+    const major = chooseResponseMajor(hand);
+    if (major.kind === "ambiguous") return ambiguous(major.message);
+
+    if (points >= 6 && points <= 8 && major.kind === "selected" && suitLength(hand, major.suit) >= 6) {
+        return call(
+            bidCall(2, major.suit),
+            `Make a weak jump shift with 4-8 HCP and six or more ${major.suit}.`,
+        );
+    }
+    if (points >= 6 && major.kind === "selected") {
+        return call(
+            bidCall(1, major.suit),
+            `Show four or more ${major.suit} before a minor-suit raise.${suitTieBreakExplanation(major)}`,
+            major.basis ?? "handbook",
+        );
+    }
+
+    if (points >= 10 && fit >= 4) {
+        return call(bidCall(2, openingSuit), "Make an inverted minor raise with 10+ HCP and four-card support.");
+    }
+
+    const otherMinor = openingSuit === "clubs" ? "diamonds" : "clubs";
+    if (points >= 13 && suitLength(hand, otherMinor) >= 5) {
+        return call(
+            bidCall(2, otherMinor),
+            `Start a game-forcing 2/1 in five or more ${otherMinor}.`,
+            "inferred",
+        );
+    }
+
+    if (isBalanced(hand)) {
+        const oneNotrumpMaximum = openingSuit === "clubs" ? 10 : 9;
+        if (points >= 6 && points <= oneNotrumpMaximum) {
+            return call("1NT", "Show a balanced minimum response to a minor opening.");
+        }
+        const twoNotrumpMinimum = openingSuit === "clubs" ? 11 : 10;
+        if (points >= twoNotrumpMinimum && points <= 12) {
+            return call("2NT", "Invite game with a balanced 10-12 or 11-12 HCP hand.");
+        }
+        if (points >= 13 && points <= 15) {
+            return call("3NT", "Show a balanced 13-15 HCP hand.");
+        }
+    }
+
+    return unsupported("No implemented response rule applies to this minor opening.");
+};
+
+const respondToOneNotrump = (
+    hand: Readonly<Record<Suit, readonly Rank[]>>,
+): AuctionDecision => {
+    const points = highCardPoints(hand);
+    const hearts = suitLength(hand, "hearts");
+    const spades = suitLength(hand, "spades");
+    const bothMajorsFive = hearts >= 5 && spades >= 5;
+    const hasFourCardMajor = hearts >= 4 || spades >= 4;
+
+    if (points >= 8 && hasFourCardMajor && (!bothMajorsFive || points >= 10)) {
+        return call("2C", "Use Stayman with 8+ HCP and a four-card major.");
+    }
+    if (points >= 9 && points <= 15 && Math.max(hearts, spades) >= 6) {
+        const major = chooseLongestSuit(hand, (["hearts", "spades"] as const).filter(
+            (suit) => suitLength(hand, suit) >= 6,
+        ), "Texas transfer", QUALITY_AWARE_SUIT_ORDER);
+        if (major.kind === "ambiguous") return ambiguous(major.message);
+        if (major.kind === "selected") {
+            return call(
+                major.suit === "hearts" ? "4D" : "4H",
+                `Use a Texas transfer with 9-15 HCP and six or more ${major.suit}.${suitTieBreakExplanation(major)}`,
+                major.basis ?? "handbook",
+            );
+        }
+    }
+
+    if (Math.max(hearts, spades) >= 5) {
+        const major = chooseMajorOpening(hand);
+        if (major.kind === "ambiguous") return ambiguous(major.message);
+        if (major.kind === "selected") {
+            return call(
+                major.suit === "hearts" ? "2D" : "2H",
+                `Transfer to five or more ${major.suit}.${suitTieBreakExplanation(major)}`,
+                major.basis ?? "handbook",
+            );
+        }
+    }
+
+    if (isBalanced(hand) && points >= 8 && points <= 9) {
+        return call("2NT", "Invite game with a balanced 8-9 HCP hand.");
+    }
+    if (isBalanced(hand) && points >= 10 && points <= 15) {
+        return call("3NT", "Bid game with a balanced 10-15 HCP hand.");
+    }
+    if (isBalanced(hand) && points >= 16 && points <= 17) {
+        return call("4NT", "Invite slam quantitatively with 16-17 HCP.");
+    }
+
+    if (points >= 6 && points <= 7) {
+        const minors = BID_SUITS.slice(0, 2).filter(
+            (suit) => suitLength(hand, suit) >= 6 &&
+                hand[suit].filter((rank) => rank === "A" || rank === "K" || rank === "Q").length >= 2,
+        );
+        const minor = chooseLongestSuit(hand, minors, "invitational minor response");
+        if (minor.kind === "ambiguous") return ambiguous(minor.message);
+        if (minor.kind === "selected") {
+            return call(bidCall(3, minor.suit), `Invite game with six or more ${minor.suit} and two honors.`);
+        }
+    }
+
+    if (points <= 7) return call("P", "Pass a 1NT opening with 0-7 HCP when no long-suit action applies.");
+    return unsupported("This 1NT response is outside the implemented Stayman, transfer, and notrump ranges.");
+};
+
+const strongClubResponsePoints = (hand: Readonly<Record<Suit, readonly Rank[]>>): number =>
+    SUITS.reduce(
+        (total, suit) =>
+            total + hand[suit].reduce(
+                (suitTotal, rank) => suitTotal + (rank === "A" ? 4 : rank === "K" ? 3 : rank === "Q" ? 2 : 0),
+                0,
+            ),
+        0,
+    );
+
+const respondToStrongTwoClubs = (
+    hand: Readonly<Record<Suit, readonly Rank[]>>,
+): AuctionDecision => {
+    const points = strongClubResponsePoints(hand);
+    if (points <= 4) return call("2D", "Show 0-4 A/K/Q response points to strong 2C.");
+    if (points <= 7) return call("2H", "Show 5-7 A/K/Q response points to strong 2C.");
+    if (points <= 11) return call("2S", "Show 8-11 A/K/Q response points to strong 2C.");
+    return call("2NT", "Show 12+ A/K/Q response points to strong 2C.");
+};
+
+const respondToWeakTwo = (
+    hand: Readonly<Record<Suit, readonly Rank[]>>,
+    openingSuit: Suit,
+): AuctionDecision => {
+    const points = highCardPoints(hand);
+    const fit = suitLength(hand, openingSuit);
+    if (points >= 19 && isBalanced(hand)) {
+        return call("3NT", "Bid 3NT with 19+ HCP and a balanced hand.");
+    }
+    if (points >= 16) {
+        const newSuits = BID_SUITS.filter(
+            (suit) => suit !== openingSuit && suitLength(hand, suit) >= 5,
+        );
+        const newSuit = chooseLongestSuit(hand, newSuits, "forcing new-suit response to a weak two");
+        if (newSuit.kind === "ambiguous") return ambiguous(newSuit.message);
+        if (newSuit.kind === "selected") {
+            return call(
+                bidCall(3, newSuit.suit),
+                `Show 16+ HCP and a five-card suit, forcing one round.`,
+            );
+        }
+        return call("2NT", "Use the Ogust inquiry with 16+ HCP.");
+    }
+    if (points <= 10 && fit >= 4) {
+        return call(bidCall(4, openingSuit), "Make a preemptive game raise with four-card support and 0-10 HCP.");
+    }
+    if (points <= 10 && fit === 3) {
+        return call(bidCall(3, openingSuit), "Make a preemptive raise with three-card support and 0-10 HCP.");
+    }
+    return call("P", "Pass without a strong response or a preemptive fit.");
+};
+
+const respondToThreeLevelPreempt = (
+    hand: Readonly<Record<Suit, readonly Rank[]>>,
+    openingSuit: Suit,
+): AuctionDecision => {
+    const points = highCardPoints(hand);
+    if (points >= 16 && isBalanced(hand)) {
+        return call("3NT", "Choose 3NT with 16+ HCP and a balanced hand.", "inferred");
+    }
+    if (points <= 9 && suitLength(hand, openingSuit) >= 4) {
+        return call(bidCall(4, openingSuit), "Raise the preempt with four-card support and limited HCP.", "inferred");
+    }
+    return call("P", "Pass the preempt without a supported game or raise.", "inferred");
+};
+
+const respondToTwoNotrump = (
+    hand: Readonly<Record<Suit, readonly Rank[]>>,
+): AuctionDecision => {
+    const points = highCardPoints(hand);
+    const hearts = suitLength(hand, "hearts");
+    const spades = suitLength(hand, "spades");
+    if (points >= 5 && (hearts >= 4 || spades >= 4)) {
+        return call("3C", "Use Stayman with a four-card major over 2NT.", "inferred");
+    }
+    if (Math.max(hearts, spades) >= 5) {
+        const major = chooseMajorOpening(hand);
+        if (major.kind === "ambiguous") return ambiguous(major.message);
+        if (major.kind === "selected") {
+            return call(
+                major.suit === "hearts" ? "3D" : "3H",
+                `Transfer to five or more ${major.suit} over 2NT.`,
+                "inferred",
+            );
+        }
+    }
+    if (points >= 5 && isBalanced(hand)) {
+        return call("3NT", "Bid game with a balanced hand opposite 20-21 HCP.", "inferred");
+    }
+    return call("P", "Pass 2NT without a supported Stayman, transfer, or game response.", "inferred");
+};
+
+const responseToOpening = (
+    hand: Readonly<Record<Suit, readonly Rank[]>>,
+    openingCall: AuctionCallValue,
+): AuctionDecision => {
+    if (openingCall === "1NT") return respondToOneNotrump(hand);
+    if (openingCall === "2NT") return respondToTwoNotrump(hand);
+    if (openingCall === "2C") return respondToStrongTwoClubs(hand);
+    if (openingCall === "3NT") {
+        return call("P", "Pass the 3NT opening.", "inferred");
+    }
+
+    const suit = suitForCall(openingCall);
+    const level = Number(openingCall[0]);
+    if (suit === null || Number.isNaN(level)) {
+        return unsupported(`No response rules are implemented for the opening ${openingCall}.`);
+    }
+    if (level === 1 && (suit === "hearts" || suit === "spades")) {
+        return respondToOneMajor(hand, suit);
+    }
+    if (level === 1 && (suit === "clubs" || suit === "diamonds")) {
+        return respondToOneMinor(hand, suit);
+    }
+    if (level === 2 && (suit === "diamonds" || suit === "hearts" || suit === "spades")) {
+        return respondToWeakTwo(hand, suit);
+    }
+    if (level === 3) return respondToThreeLevelPreempt(hand, suit);
+    return unsupported(`No response rules are implemented for the opening ${openingCall}.`);
+};
+
+const replyToOneNotrump = (
+    hand: Readonly<Record<Suit, readonly Rank[]>>,
+    responseCall: AuctionCallValue,
+): AuctionDecision => {
+    if (responseCall === "2C") {
+        if (suitLength(hand, "spades") >= 4) {
+            return call("2S", "Show four spades after Stayman; this may also include four hearts.");
+        }
+        if (suitLength(hand, "hearts") >= 4) {
+            return call("2H", "Show four hearts and deny four spades after Stayman.");
+        }
+        return call("2D", "Deny a four-card major after Stayman.");
+    }
+    if (responseCall === "2D") return call("2H", "Complete the transfer to hearts.");
+    if (responseCall === "2H") return call("2S", "Complete the transfer to spades.");
+    if (responseCall === "4D") return call("4H", "Complete the Texas transfer to hearts.");
+    if (responseCall === "4H") return call("4S", "Complete the Texas transfer to spades.");
+    if (responseCall === "2NT") {
+        return highCardPoints(hand) >= 16
+            ? call("3NT", "Accept the 2NT game invitation with 16-17 HCP.")
+            : call("P", "Decline the 2NT game invitation with 15 HCP.");
+    }
+    if (responseCall === "4NT") {
+        return highCardPoints(hand) >= 17
+            ? call("6NT", "Accept the quantitative slam invitation with 17 HCP.")
+            : call("P", "Decline the quantitative slam invitation.");
+    }
+    if (responseCall === "3C" || responseCall === "3D") {
+        return highCardPoints(hand) >= 16
+            ? call("3NT", "Accept the minor-suit invitation with 16-17 HCP.", "inferred")
+            : call("P", "Decline the minor-suit invitation.", "inferred");
+    }
+    return call("P", "Pass a game-going or unsupported 1NT response.");
+};
+
+const replyToTwoNotrump = (
+    hand: Readonly<Record<Suit, readonly Rank[]>>,
+    responseCall: AuctionCallValue,
+): AuctionDecision => {
+    if (responseCall === "3C") {
+        if (suitLength(hand, "spades") >= 4) {
+            return call("3S", "Show four spades after Stayman.", "inferred");
+        }
+        if (suitLength(hand, "hearts") >= 4) {
+            return call("3H", "Show four hearts after Stayman.", "inferred");
+        }
+        return call("3D", "Deny a four-card major after Stayman.", "inferred");
+    }
+    if (responseCall === "3D") return call("3H", "Complete the transfer to hearts.", "inferred");
+    if (responseCall === "3H") return call("3S", "Complete the transfer to spades.", "inferred");
+    return call("P", "Pass a game-going or unsupported 2NT response.", "inferred");
+};
+
+const replyToStrongTwoClubs = (
+    hand: Readonly<Record<Suit, readonly Rank[]>>,
+    responseCall: AuctionCallValue,
+): AuctionDecision => {
+    const points = highCardPoints(hand);
+    if (isBalanced(hand)) {
+        if (points >= 28) return call("3NT", "Show the balanced 28-29 HCP strong 2C hand.");
+        if (points >= 22) return call("2NT", "Show the balanced 22-24 HCP strong 2C hand.");
+    }
+    const suitChoice = chooseLongestSuit(
+        hand,
+        BID_SUITS.filter((suit) => suitLength(hand, suit) >= 5),
+        "strong 2C rebid",
+    );
+    if (suitChoice.kind === "ambiguous") return ambiguous(suitChoice.message);
+    if (suitChoice.kind === "selected") {
+        const minimumLevel = suitChoice.suit === "clubs" ? 3 : 2;
+        const bid = minimumLegalBid(suitChoice.suit, responseCall, minimumLevel);
+        if (bid !== null) {
+            return call(bid, `Show the longest five-card suit after strong 2C; new suits are forcing.`);
+        }
+    }
+    return unsupported("The strong 2C hand has no implemented balanced or long-suit rebid.");
+};
+
+const replyToWeakTwo = (
+    hand: Readonly<Record<Suit, readonly Rank[]>>,
+    openingSuit: Suit,
+    responseCall: AuctionCallValue,
+): AuctionDecision => {
+    if (responseCall === "2NT") {
+        const points = highCardPoints(hand);
+        const honors = hand[openingSuit].filter(
+            (rank) => rank === "A" || rank === "K" || rank === "Q",
+        ).length;
+        if (honors === 3) return call("3NT", "Show AKQ in the preempt suit in response to Ogust.");
+        if (points <= 8) {
+            return call(honors >= 2 ? "3D" : "3C", "Show a 6-8 HCP weak two with one or two top honors to Ogust.");
+        }
+        return call(honors >= 2 ? "3S" : "3H", "Show a 9-11 HCP weak two with one or two top honors to Ogust.");
+    }
+    const responseSuit = suitForCall(responseCall);
+    if (responseSuit === openingSuit && responseCall !== bidCall(2, openingSuit)) {
+        return call("P", "Pass after the preemptive raise.");
+    }
+    if (Number(responseCall[0]) >= 3) {
+        const newSuit = suitForCall(responseCall);
+        if (newSuit === openingSuit) return call("P", "Pass after a preemptive raise.");
+        if (suitLength(hand, openingSuit) >= 6) {
+            return call(bidCall(3, openingSuit), "Rebid the six-card weak-two suit.", "inferred");
+        }
+        return unsupported("The weak-two opener's rebid after a forcing new suit is not covered.");
+    }
+    return call("P", "Pass after the responder's weak-two action.");
+};
+
+const rebidAfterOneMajor = (
+    hand: Readonly<Record<Suit, readonly Rank[]>>,
+    openingSuit: "hearts" | "spades",
+    responseCall: AuctionCallValue,
+): AuctionDecision => {
+    const points = highCardPoints(hand);
+    const openingLength = suitLength(hand, openingSuit);
+    const responseSuit = suitForCall(responseCall);
+
+    if (responseCall === bidCall(2, openingSuit)) {
+        if (points >= 19) {
+            return call(bidCall(4, openingSuit), "Accept the major-suit invitation with 19+ HCP.");
+        }
+        if (points >= 16) {
+            return call(bidCall(3, openingSuit), "Invite game with 16-18 HCP after the simple major raise.");
+        }
+        return call("P", "Decline the simple major raise with a minimum opening.");
+    }
+    if (Number(responseCall[0]) >= 3) {
+        return call("P", "Pass after a direct game or preemptive response.");
+    }
+
+    if (responseCall === "2NT") {
+        const shortSuits = BID_SUITS.filter(
+            (suit) => suit !== openingSuit && suitLength(hand, suit) === 1 &&
+                !hand[suit].includes("A"),
+        );
+        if (shortSuits.length > 1) {
+            return ambiguous("Jacoby 2NT asks for shortness, but the opener has multiple eligible singleton suits.");
+        }
+        const shortSuit = shortSuits[0];
+        if (shortSuit !== undefined) {
+            return call(bidCall(3, shortSuit), `Show a singleton ${shortSuit} after Jacoby 2NT.`);
+        }
+        if (points <= 13) {
+            return call(bidCall(4, openingSuit), "Show a minimum opening with no singleton after Jacoby 2NT.");
+        }
+        if (points <= 17) {
+            return call("3NT", "Show 14-17 HCP with no singleton after Jacoby 2NT.");
+        }
+        return call(bidCall(3, openingSuit), "Show a strong hand with no singleton after Jacoby 2NT.", "inferred");
+    }
+
+    if (responseCall === "1NT") {
+        if (points >= 18 && points <= 19 && isBalanced(hand)) {
+            return call("2NT", "Show a balanced 18-19 HCP rebid.");
+        }
+        if (openingLength >= 6) {
+            return call(bidCall(2, openingSuit), "Show a six-card or longer opening major.");
+        }
+        if (points >= 16) {
+            const sideSuits = BID_SUITS.filter(
+                (suit) => suit !== openingSuit && suitLength(hand, suit) >= 4,
+            );
+            const sideSuit = chooseLongestSuit(hand, sideSuits, "strong opener rebid");
+            if (sideSuit.kind === "ambiguous") return ambiguous(sideSuit.message);
+            if (sideSuit.kind === "selected") {
+                const bid = minimumLegalBid(sideSuit.suit, responseCall, 2);
+                if (bid !== null) return call(bid, `Show a second suit with 16+ HCP after forcing 1NT.`);
+            }
+        }
+        const sideSuits = BID_SUITS.filter(
+            (suit) => suit !== openingSuit && suitLength(hand, suit) >= 3,
+        );
+        const sideSuit = chooseLongestSuit(hand, sideSuits, "opener rebid after forcing 1NT");
+        if (sideSuit.kind === "ambiguous") return ambiguous(sideSuit.message);
+        if (sideSuit.kind === "selected") {
+            const bid = minimumLegalBid(sideSuit.suit, responseCall, 2);
+            if (bid !== null) return call(bid, `Describe the longest side suit after forcing 1NT.`, "inferred");
+        }
+        if (openingLength >= 5) {
+            return call(bidCall(2, openingSuit), "Make a natural rebid in the opening major.", "inferred");
+        }
+        return unsupported("The opener has no implemented rebid after forcing 1NT.");
+    }
+
+    if (responseSuit !== null && Number(responseCall[0]) === 1) {
+        if (points >= 18 && points <= 19 && isBalanced(hand)) {
+            return call("2NT", "Show a balanced 18-19 HCP rebid.");
+        }
+        if (suitLength(hand, responseSuit) >= 4) {
+            const level = points >= 16 ? 3 : 2;
+            return call(
+                bidCall(level, responseSuit),
+                points >= 16
+                    ? "Invite game with 16-18 HCP and a four-card fit."
+                    : "Raise responder's suit with a four-card fit.",
+            );
+        }
+        if (openingLength >= 6) {
+            return call(bidCall(2, openingSuit), "Show a six-card or longer opening major.");
+        }
+        if (isBalanced(hand) && points >= 12 && points <= 14) {
+            return call("1NT", "Show a balanced 12-14 HCP rebid.");
+        }
+        if (points >= 16) {
+            const sideSuits = BID_SUITS.filter(
+                (suit) => suit !== openingSuit && suit !== responseSuit && suitLength(hand, suit) >= 4,
+            );
+            const sideSuit = chooseLongestSuit(hand, sideSuits, "strong opener rebid");
+            if (sideSuit.kind === "ambiguous") return ambiguous(sideSuit.message);
+            if (sideSuit.kind === "selected") {
+                const bid = minimumLegalBid(sideSuit.suit, responseCall, 2);
+                if (bid !== null) return call(bid, "Show a second suit with 16+ HCP.");
+            }
+        }
+        return unsupported("The opener's rebid after a one-level major response is not covered.");
+    }
+
+    if (Number(responseCall[0]) === 2 && responseSuit !== null) {
+        if (points >= 15 && suitLength(hand, responseSuit) >= 3 && responseSuit !== openingSuit) {
+            const raise = minimumLegalBid(responseSuit, responseCall, 3);
+            if (raise !== null) return call(raise, "Show strong support after a game-forcing 2/1 response.", "inferred");
+        }
+        if (openingLength >= 6) {
+            const rebid = minimumLegalBid(openingSuit, responseCall, 2);
+            if (rebid !== null) return call(rebid, "Rebid the six-card opening major in the game-forcing auction.");
+        }
+        if (isBalanced(hand) && points <= 14) {
+            const notrumpOrder = bidOrder("2NT");
+            const responseOrder = bidOrder(responseCall);
+            if (notrumpOrder !== null && responseOrder !== null && notrumpOrder > responseOrder) {
+                return call("2NT", "Show a balanced minimum while keeping the game force alive.", "inferred");
+            }
+        }
+        const sideSuits = BID_SUITS.filter(
+            (suit) => suit !== openingSuit && suit !== responseSuit && suitLength(hand, suit) >= 4,
+        );
+        const sideSuit = chooseLongestSuit(hand, sideSuits, "opener's 2/1 rebid");
+        if (sideSuit.kind === "ambiguous") return ambiguous(sideSuit.message);
+        if (sideSuit.kind === "selected") {
+            const rebid = minimumLegalBid(sideSuit.suit, responseCall, 2);
+            if (rebid !== null) return call(rebid, "Show a second suit in the game-forcing auction.", "inferred");
+        }
+        if (suitLength(hand, openingSuit) >= 3 && points <= 14) {
+            return call(bidCall(4, openingSuit), "Use fast arrival to show a minimum with support.", "inferred");
+        }
+    }
+
+    return unsupported("The opener's rebid after this major response is not implemented.");
+};
+
+const rebidAfterOneMinor = (
+    hand: Readonly<Record<Suit, readonly Rank[]>>,
+    openingSuit: "clubs" | "diamonds",
+    responseCall: AuctionCallValue,
+): AuctionDecision => {
+    const points = highCardPoints(hand);
+    const openingLength = suitLength(hand, openingSuit);
+    const responseSuit = suitForCall(responseCall);
+
+    if (responseCall === "1NT") {
+        if (points >= 18 && points <= 19 && isBalanced(hand)) {
+            return call("2NT", "Show a balanced 18-19 HCP rebid.");
+        }
+        if (openingLength >= 6 && points >= 12 && points <= 15) {
+            return call(bidCall(2, openingSuit), "Rebid a six-card minor with 12-15 HCP.");
+        }
+        return call("P", "Pass the non-forcing 1NT response without a descriptive rebid.");
+    }
+
+    if (responseCall === "2NT") {
+        return points >= 18 && isBalanced(hand)
+            ? call("3NT", "Accept the balanced game invitation with 18-19 HCP.", "inferred")
+            : call("P", "Decline the balanced game invitation.", "inferred");
+    }
+
+    if (responseCall === "2H" || responseCall === "2S") {
+        return call("P", "Pass after a weak jump shift response.", "inferred");
+    }
+
+    if (responseSuit === openingSuit && Number(responseCall[0]) === 2) {
+        if (points >= 18 && points <= 19 && isBalanced(hand)) {
+            return call("3NT", "Show a strong balanced hand opposite the inverted minor raise.", "inferred");
+        }
+        if (points <= 13 && isBalanced(hand) && openingLength === 3) {
+            return call("2NT", "Show a balanced 12-13 HCP hand with three-card support.");
+        }
+        if (points >= 14 && suitLength(hand, openingSuit) >= 4) {
+            const sideSuits = BID_SUITS.filter(
+                (suit) => suit !== openingSuit && suitLength(hand, suit) >= 4,
+            );
+            const sideSuit = chooseLongestSuit(hand, sideSuits, "strong inverted-minor rebid");
+            if (sideSuit.kind === "ambiguous") return ambiguous(sideSuit.message);
+            if (sideSuit.kind === "selected") {
+                const bid = minimumLegalBid(sideSuit.suit, responseCall, 2);
+                if (bid !== null) return call(bid, "Show a strong side suit after the inverted minor raise.");
+            }
+        }
+        return call(bidCall(3, openingSuit), "Show four-card or longer support after the inverted minor raise.");
+    }
+
+    if (responseSuit !== null && Number(responseCall[0]) === 1) {
+        if (points >= 18 && points <= 19 && isBalanced(hand)) {
+            return call("2NT", "Show a balanced 18-19 HCP rebid.");
+        }
+        if (suitLength(hand, responseSuit) >= 4) {
+            return call(bidCall(2, responseSuit), "Raise responder's major with four-card support.");
+        }
+        if (openingSuit === "clubs" && responseSuit === "hearts" && suitLength(hand, "spades") >= 4) {
+            return call("1S", "Show a four-card spade suit after 1C-1H.");
+        }
+        if (isBalanced(hand) && points >= 12 && points <= 14) {
+            return call("1NT", "Show a balanced 12-14 HCP rebid.");
+        }
+        if (openingLength >= 6) {
+            return call(bidCall(2, openingSuit), "Rebid a six-card or longer minor.");
+        }
+        if (points >= 16) {
+            const sideSuits = BID_SUITS.filter(
+                (suit) => suit !== openingSuit && suit !== responseSuit && suitLength(hand, suit) >= 4,
+            );
+            const sideSuit = chooseLongestSuit(hand, sideSuits, "strong minor opener rebid");
+            if (sideSuit.kind === "ambiguous") return ambiguous(sideSuit.message);
+            if (sideSuit.kind === "selected") {
+                const bid = minimumLegalBid(sideSuit.suit, responseCall, 2);
+                if (bid !== null) return call(bid, "Show a second suit with 16+ HCP.");
+            }
+        }
+        return call("1NT", "Make a natural rebid when no longer suit or fit is available.", "inferred");
+    }
+
+    if (responseSuit !== null && Number(responseCall[0]) === 2) {
+        if (isBalanced(hand) && points >= 12 && points <= 14) {
+            const bid = minimumLegalBid("clubs", responseCall, 2);
+            if (bid === "2NT") return call("2NT", "Show a balanced hand while continuing the game force.", "inferred");
+        }
+        if (suitLength(hand, responseSuit) >= 4) {
+            const bid = minimumLegalBid(responseSuit, responseCall, 2);
+            if (bid !== null) return call(bid, "Support responder's game-forcing minor suit.", "inferred");
+        }
+        if (openingLength >= 6) {
+            const bid = minimumLegalBid(openingSuit, responseCall, 2);
+            if (bid !== null) return call(bid, "Rebid a six-card opening minor.", "inferred");
+        }
+        const sideSuits = BID_SUITS.filter(
+            (suit) => suit !== openingSuit && suit !== responseSuit && suitLength(hand, suit) >= 4,
+        );
+        const sideSuit = chooseLongestSuit(hand, sideSuits, "minor opener's 2/1 rebid");
+        if (sideSuit.kind === "ambiguous") return ambiguous(sideSuit.message);
+        if (sideSuit.kind === "selected") {
+            const bid = minimumLegalBid(sideSuit.suit, responseCall, 2);
+            if (bid !== null) return call(bid, "Show a second suit in the game-forcing auction.", "inferred");
+        }
+        return unsupported("The minor opener's rebid after a 2/1 response is not implemented.");
+    }
+
+    return call("P", "Pass after a non-forcing jump response.");
+};
+
+const openerRebid = (
+    hand: Readonly<Record<Suit, readonly Rank[]>>,
+    openingCall: AuctionCallValue,
+    responseCall: AuctionCallValue,
+): AuctionDecision => {
+    if (openingCall === "1NT") return replyToOneNotrump(hand, responseCall);
+    if (openingCall === "2NT") return replyToTwoNotrump(hand, responseCall);
+    if (openingCall === "2C") return replyToStrongTwoClubs(hand, responseCall);
+    if (openingCall === "3NT") return call("P", "Pass after the 3NT opening response.", "inferred");
+
+    const openingSuit = suitForCall(openingCall);
+    const openingLevel = Number(openingCall[0]);
+    if (openingSuit === null || Number.isNaN(openingLevel)) {
+        return unsupported(`No rebid rules are implemented after ${openingCall}.`);
+    }
+    if (openingLevel === 1 && (openingSuit === "hearts" || openingSuit === "spades")) {
+        return rebidAfterOneMajor(hand, openingSuit, responseCall);
+    }
+    if (openingLevel === 1 && (openingSuit === "clubs" || openingSuit === "diamonds")) {
+        return rebidAfterOneMinor(hand, openingSuit, responseCall);
+    }
+    if (openingLevel === 2 && (openingSuit === "diamonds" || openingSuit === "hearts" || openingSuit === "spades")) {
+        return replyToWeakTwo(hand, openingSuit, responseCall);
+    }
+    return unsupported(`No rebid rules are implemented after ${openingCall}.`);
+};
+
+const responderRebidAfterOneNotrump = (
+    hand: Readonly<Record<Suit, readonly Rank[]>>,
+    responseCall: AuctionCallValue,
+    openerCall: AuctionCallValue,
+): AuctionDecision => {
+    const points = highCardPoints(hand);
+
+    if (responseCall === "3NT" || responseCall === "4D" || responseCall === "4H") {
+        return call("P", "Pass after reaching a game contract.");
+    }
+    if (responseCall === "4NT") return call("P", "Pass after the quantitative invitation is declined or accepted.");
+
+    if (responseCall === "2C") {
+        const shownMajor = openerCall === "2H" ? "hearts" : openerCall === "2S" ? "spades" : null;
+        if (shownMajor !== null && suitLength(hand, shownMajor) >= 4) {
+            if (points <= 9) return call(bidCall(3, shownMajor), "Invite game with an eight- or nine-point major fit.");
+            return call(bidCall(4, shownMajor), "Raise the major to game with ten or more HCP.");
+        }
+        if (openerCall === "2H" && suitLength(hand, "spades") >= 5) {
+            return call(
+                "2S",
+                "Describe the five-card spade suit naturally after Stayman.",
+                "inferred",
+                "judgment",
+            );
+        }
+        if (points <= 9) return call("2NT", "Invite game after Stayman finds no major fit.");
+        if (points <= 15 && isBalanced(hand)) return call("3NT", "Choose notrump game after Stayman finds no major fit.");
+        return unsupported("The Stayman continuation is outside the supported invitational and game ranges.");
+    }
+
+    const transferSuit = responseCall === "2D" ? "hearts" : responseCall === "2H" ? "spades" : null;
+    if (transferSuit !== null) {
+        if (openerCall !== bidCall(2, transferSuit)) {
+            return unsupported("The expected transfer completion was not made.");
+        }
+        const length = suitLength(hand, transferSuit);
+        if (points <= 6) return call("P", "Stop in the transferred major with 0-6 HCP.");
+        if (points <= 8 && length >= 6) {
+            return call(bidCall(3, transferSuit), "Invite game with 7-8 HCP and a six-card major.");
+        }
+        if (points <= 9) return call("2NT", "Invite game with 8-9 HCP after a five-card-major transfer.");
+        if (points <= 15 && isBalanced(hand)) {
+            return call("3NT", "Choose notrump game with 10-15 HCP after the transfer.");
+        }
+        if (points >= 16 && length >= 6) {
+            return call(bidCall(4, transferSuit), "Show a six-card major with slam interest.", "inferred");
+        }
+        if (points >= 16) return call("4NT", "Invite slam quantitatively with 16-17 HCP.");
+        return unsupported("The transfer continuation is not covered by the implemented ranges.");
+    }
+
+    if (responseCall === "2NT") {
+        if (openerCall === "3NT") return call("P", "Pass after accepting the game invitation.");
+        return call("P", "Pass after declining the game invitation.");
+    }
+    if (responseCall === "3C" || responseCall === "3D") {
+        return call("P", "Pass after the opener declines or accepts the minor-suit invitation.", "inferred");
+    }
+    return call("P", "Pass after a completed 1NT response sequence.");
+};
+
+const responderRebidAfterTwoNotrump = (
+    hand: Readonly<Record<Suit, readonly Rank[]>>,
+    responseCall: AuctionCallValue,
+    openerCall: AuctionCallValue,
+): AuctionDecision => {
+    if (responseCall === "3NT") return call("P", "Pass the 3NT game contract.", "inferred");
+    if (responseCall === "3C") {
+        if (openerCall === "3D") {
+            return highCardPoints(hand) >= 5
+                ? call("3NT", "Choose game after Stayman finds no major fit.", "inferred")
+                : call("P", "Stop below game after Stayman finds no fit.", "inferred");
+        }
+        const major = openerCall === "3H" ? "hearts" : openerCall === "3S" ? "spades" : null;
+        if (major !== null && suitLength(hand, major) >= 4) {
+            return call(bidCall(4, major), "Raise the major fit to game.", "inferred");
+        }
+        return unsupported("The 2NT Stayman continuation is not covered.");
+    }
+    const transferSuit = responseCall === "3D" ? "hearts" : responseCall === "3H" ? "spades" : null;
+    if (transferSuit !== null) {
+        if (suitLength(hand, transferSuit) >= 4 && highCardPoints(hand) >= 5) {
+            return call(bidCall(4, transferSuit), "Raise the major fit to game.", "inferred");
+        }
+        return highCardPoints(hand) >= 5
+            ? call("3NT", "Choose notrump game after the transfer.", "inferred")
+            : call("P", "Stop in the transferred major with a weak hand.", "inferred");
+    }
+    return call("P", "Pass after the 2NT response sequence.", "inferred");
+};
+
+const responderRebidAfterStrongTwoClubs = (
+    hand: Readonly<Record<Suit, readonly Rank[]>>,
+    openerCall: AuctionCallValue,
+): AuctionDecision => {
+    if (openerCall === "3NT") return call("P", "Pass the 3NT contract.");
+    if (openerCall === "2NT") {
+        const major = chooseResponseMajor(hand);
+        if (highCardPoints(hand) >= 8 && major.kind === "selected") {
+            return call("3C", "Use Stayman after the strong 2C opener rebids 2NT.", "inferred");
+        }
+        if (highCardPoints(hand) >= 5 && isBalanced(hand)) {
+            return call("3NT", "Choose game opposite the balanced strong 2C rebid.", "inferred");
+        }
+        return call("P", "Stop at 2NT with a weak waiting response.", "inferred");
+    }
+    const suit = suitForCall(openerCall);
+    if (suit === null) return unsupported("The strong 2C continuation requires a natural suit or notrump rebid.");
+    if (suit === "hearts" || suit === "spades") {
+        if (suitLength(hand, suit) >= 3 && highCardPoints(hand) >= 5) {
+            return call(bidCall(4, suit), "Raise the major fit opposite the strong 2C opener.", "inferred");
+        }
+    } else if (suitLength(hand, suit) >= 4 && highCardPoints(hand) >= 5) {
+        return call(bidCall(5, suit), "Raise the minor fit opposite the strong 2C opener.", "inferred");
+    }
+    if (highCardPoints(hand) >= 5 && isBalanced(hand)) {
+        return call("3NT", "Choose notrump game opposite the strong 2C opener.", "inferred");
+    }
+    return unsupported("The responder's continuation after a strong 2C suit rebid is not implemented.");
+};
+
+const responderRebidAfterWeakTwo = (
+    hand: Readonly<Record<Suit, readonly Rank[]>>,
+    openingSuit: Suit,
+    responseCall: AuctionCallValue,
+    openerCall: AuctionCallValue,
+): AuctionDecision => {
+    if (responseCall === "2NT") {
+        if (openerCall === "3NT") return call("P", "Pass the Ogust response showing AKQ.");
+        const points = highCardPoints(hand);
+        const fit = suitLength(hand, openingSuit);
+        if (points >= 16 && fit >= 2) {
+            return call(
+                gameCallForSuit(openingSuit),
+                `Choose game with ${points} HCP and an eight-card fit after Ogust.`,
+                "inferred",
+            );
+        }
+        return call("P", "Decline to bid game after the Ogust response.");
+    }
+    return call("P", "Pass after the weak-two continuation.");
+};
+
+const responderRebidAfterOneSuit = (
+    hand: Readonly<Record<Suit, readonly Rank[]>>,
+    openingCall: AuctionCallValue,
+    responseCall: AuctionCallValue,
+    openerCall: AuctionCallValue,
+): AuctionDecision => {
+    const points = highCardPoints(hand);
+    const openingSuit = suitForCall(openingCall);
+    const responseSuit = suitForCall(responseCall);
+    if (openingSuit === null) return unsupported("The opening suit is unavailable for this continuation.");
+
+    if (responseCall === "1NT") {
+        if (openerCall === "2NT") {
+            return points >= 8
+                ? call("3NT", "Accept the notrump invitation with 8+ HCP.", "inferred")
+                : call("P", "Decline the notrump invitation.", "inferred");
+        }
+        if (points <= 7) return call("P", "Pass with a minimum forcing-1NT response.");
+        if ((openingSuit === "hearts" || openingSuit === "spades") && suitLength(hand, openingSuit) >= 3) {
+            if (points >= 13) return call(bidCall(4, openingSuit), "Reach game with a major fit.", "inferred");
+            if (points >= 10) return call(bidCall(3, openingSuit), "Invite game with three-card support.", "inferred");
+        }
+        if (points >= 10 && isBalanced(hand)) {
+            return call(points >= 13 ? "3NT" : "2NT", "Invite or bid notrump game with a balanced hand.", "inferred");
+        }
+        return call("P", "Pass without an additional forcing or invitational action.", "inferred");
+    }
+
+    if (responseCall === "2NT") {
+        if (openerCall === bidCall(4, openingSuit)) {
+            return call("P", "Pass after the Jacoby sequence reaches game.", "inferred");
+        }
+        if (openingSuit === "hearts" || openingSuit === "spades") {
+            return call(bidCall(4, openingSuit), "Reach game after the Jacoby 2NT response.", "inferred");
+        }
+        return call("P", "Pass after a minor-opening notrump invitation.", "inferred");
+    }
+
+    if ((openingSuit === "clubs" || openingSuit === "diamonds") &&
+        (responseCall === "2H" || responseCall === "2S")) {
+        return call("P", "Pass after the weak jump-shift continuation.", "inferred");
+    }
+
+    if (responseSuit !== null && Number(responseCall[0]) === 2) {
+        if ((openingSuit === "hearts" || openingSuit === "spades") && responseSuit !== openingSuit) {
+            if (suitLength(hand, openingSuit) >= 3) {
+                return call(bidCall(4, openingSuit), "Complete the game-forcing 2/1 auction in the agreed major.", "inferred");
+            }
+            if (isBalanced(hand)) return call("3NT", "Complete the game-forcing 2/1 auction in notrump.", "inferred");
+            if (responseSuit === "hearts" || responseSuit === "spades") {
+                return call(bidCall(4, responseSuit), "Choose game in responder's long major.", "inferred");
+            }
+            return unsupported("The game-forcing 2/1 continuation does not identify a safe game contract.");
+        }
+        if (openingSuit === responseSuit) {
+            if (points >= 13 && isBalanced(hand)) {
+                return call("3NT", "Choose game after the inverted-minor sequence.", "inferred");
+            }
+            if (points >= 13 && suitLength(hand, openingSuit) >= 5) {
+                return call(bidCall(5, openingSuit), "Choose game in the long minor fit.", "inferred");
+            }
+            return call("P", "Stop after the non-game-forcing inverted-minor continuation.", "inferred");
+        }
+        if (isBalanced(hand)) return call("3NT", "Complete the game-forcing minor 2/1 in notrump.", "inferred");
+        if (responseSuit === "hearts" || responseSuit === "spades") {
+            return call(bidCall(4, responseSuit), "Choose game in responder's long major.", "inferred");
+        }
+        if (suitLength(hand, responseSuit) >= 5) {
+            return call(bidCall(5, responseSuit), "Choose game in the long minor fit.", "inferred");
+        }
+        return unsupported("The game-forcing minor 2/1 continuation is not covered.");
+    }
+
+    if (responseSuit !== null && Number(responseCall[0]) === 1) {
+        if (openerCall === bidCall(2, responseSuit) || openerCall === bidCall(3, responseSuit)) {
+            if (points >= 13 && (responseSuit === "hearts" || responseSuit === "spades")) {
+                return call(bidCall(4, responseSuit), "Raise the major response to game.", "inferred");
+            }
+            if (points >= 10) {
+                const gameTry = minimumLegalBid(responseSuit, openerCall, 3);
+                if (gameTry !== null) return call(gameTry, "Invite game with support for responder's major.", "inferred");
+            }
+        }
+        if (points >= 13 && isBalanced(hand)) {
+            return call("3NT", "Choose game with a balanced 13+ HCP response.", "inferred");
+        }
+        if (points >= 10 && isBalanced(hand)) {
+            return call("2NT", "Invite game with a balanced 10-12 HCP response.", "inferred");
+        }
+        return call("P", "Pass after a non-forcing one-level response continuation.", "inferred");
+    }
+
+    if (Number(responseCall[0]) >= 3) {
+        return call("P", "Pass after a direct game or preemptive response.");
+    }
+    return unsupported("The responder's second call is not covered by the implemented continuations.");
+};
+
+const responderForcingConvention = (
+    hand: Readonly<Record<Suit, readonly Rank[]>>,
+    openingCall: AuctionCallValue,
+    responseCall: AuctionCallValue,
+    openerCall: AuctionCallValue,
+): AuctionDecision | null => {
+    const openingSuit = suitForCall(openingCall);
+    const responseSuit = suitForCall(responseCall);
+    const openerSuit = suitForCall(openerCall);
+    if (openingSuit === null || responseSuit === null || openingCall === "1NT") return null;
+
+    const points = highCardPoints(hand);
+    const openerLevel = Number(openerCall[0]);
+    const isNmfPosition =
+        openerCall === "1NT" ||
+        openerCall === "2NT" ||
+        (openerSuit === openingSuit && openerLevel === 2);
+    if (isNmfPosition) {
+        const hasNmfHand =
+            (points >= 10 && suitLength(hand, responseSuit) >= 5) ||
+            (points >= 13 && suitLength(hand, responseSuit) >= 6) ||
+            (points >= 16 && suitLength(hand, openingSuit) >= 4);
+        const previousSuits = new Set(
+            [openingSuit, responseSuit, openerSuit].filter((suit): suit is Suit => suit !== null),
+        );
+        const newMinor = (["clubs", "diamonds"] as const).find(
+            (suit) => !previousSuits.has(suit) &&
+                minimumLegalBid(suit, openerCall, 2) !== null,
+        );
+        if (hasNmfHand && newMinor !== undefined) {
+            const bid = minimumLegalBid(newMinor, openerCall, 2);
+            if (bid !== null) {
+                return call(
+                    bid,
+                    `Use New Minor Forcing with ${points}+ HCP to ask opener to clarify shape and support.`,
+                );
+            }
+        }
+    }
+
+    const namedSuits = [openingSuit, responseSuit, openerSuit];
+    if (points >= 13 && namedSuits.every((suit) => suit !== null)) {
+        const uniqueSuits = new Set(namedSuits);
+        if (uniqueSuits.size === 3) {
+            const fourthSuit = BID_SUITS.find((suit) => !uniqueSuits.has(suit));
+            if (fourthSuit !== undefined) {
+                const bid = minimumLegalBid(fourthSuit, openerCall, 2);
+                if (bid !== null) {
+                    return call(
+                        bid,
+                        `Use Fourth Suit Forcing with 13+ HCP after three natural suits have been shown.`,
+                    );
+                }
+            }
+        }
+    }
+    return null;
+};
+
+const responderRebid = (
+    hand: Readonly<Record<Suit, readonly Rank[]>>,
+    openingCall: AuctionCallValue,
+    responseCall: AuctionCallValue,
+    openerCall: AuctionCallValue,
+    context?: AuctionContext,
+): AuctionDecision => {
+    const agreedTrumpSuit = (
+        hand: Readonly<Record<Suit, readonly Rank[]>>,
+        auction: readonly PublicAuctionCall[],
+    ): Suit | null => {
+        const bids = auction.filter(
+            (entry): entry is PublicAuctionCall & { readonly call: ContractBid } => isBid(entry.call),
+        );
+        const agreements: Suit[] = [];
+
+        for (const suit of BID_SUITS) {
+            const callers = new Set(
+                bids
+                    .filter((entry) => suitForCall(entry.call) === suit)
+                    .map((entry) => entry.player),
+            );
+            if (callers.size >= 2) agreements.push(suit);
+        }
+
+        const jacobyAsk = bids.find(
+            (entry, index) =>
+                entry.call === "2NT" &&
+                index > 0 &&
+                (bids[index - 1]?.call === "1H" || bids[index - 1]?.call === "1S") &&
+                samePartnership(entry.player, bids[index - 1]?.player ?? entry.player) &&
+                (suitLength(hand, "hearts") >= 4 || suitLength(hand, "spades") >= 4),
+        );
+        if (jacobyAsk !== undefined) {
+            const opening = bids[bids.indexOf(jacobyAsk) - 1];
+            const suit = opening === undefined ? null : suitForCall(opening.call);
+            if (suit !== null) agreements.push(suit);
+        }
+
+        return agreements.find((suit) => suit === "spades") ??
+            agreements.find((suit) => suit === "hearts") ??
+            agreements[agreements.length - 1] ??
+            null;
+    };
+
+    const countAces = (hand: Readonly<Record<Suit, readonly Rank[]>>): number =>
+        SUITS.reduce((count, suit) => count + (hand[suit].includes("A") ? 1 : 0), 0);
+
+    const countKeyCards = (
+        hand: Readonly<Record<Suit, readonly Rank[]>>,
+        trump: Suit,
+    ): number => countAces(hand) + (hand[trump].includes("K") ? 1 : 0);
+
+    const gameLevelFor = (strain: Suit | "no-trump"): number =>
+        strain === "no-trump" ? 3 :
+            strain === "hearts" || strain === "spades" ? 4 : 5;
+
+    const gameCallFor = (strain: Suit | "no-trump"): AuctionCallValue =>
+        strain === "no-trump" ? "3NT" : bidCall(gameLevelFor(strain), strain);
+
+    const isGameOrHigher = (value: AuctionCallValue): boolean => {
+        if (!isBid(value)) return false;
+        const strain = value.slice(1);
+        const threshold = strain === "NT" ? 3 :
+            strain === "H" || strain === "S" ? 4 : 5;
+        return Number(value[0]) >= threshold;
+    };
+
+    const gerberAnswer = (
+        hand: Readonly<Record<Suit, readonly Rank[]>>,
+    ): AuctionCallValue => {
+        const aces = BID_SUITS.filter((suit) => hand[suit].includes("A"));
+        if (aces.length === 0 || aces.length === 3) return "4D";
+        if (aces.length === 1 || aces.length === 4) return "4H";
+        const indices = aces.map((suit) => BID_SUITS.indexOf(suit)).sort((left, right) => left - right);
+        return indices[1] !== undefined && indices[0] !== undefined && indices[1] - indices[0] === 1
+            ? "4S"
+            : "4NT";
+    };
+
+    const isGerberQuestion = (
+        bids: readonly (PublicAuctionCall & { readonly call: ContractBid })[],
+    ): boolean => {
+        if (bids[bids.length - 1]?.call !== "4C") return false;
+        const before = bids.slice(0, -1);
+        const previous = before[before.length - 1]?.call;
+        if (previous === "1NT" || previous === "2NT") return true;
+        return before.length >= 3 &&
+            before[before.length - 3]?.call === "2C" &&
+            before[before.length - 2]?.call === "2D";
+    };
+
+    const keycardAnswer = (
+        hand: Readonly<Record<Suit, readonly Rank[]>>,
+        trump: Suit,
+    ): AuctionCallValue => {
+        const count = countKeyCards(hand, trump);
+        if (count === 0 || count === 3) return "5C";
+        if (count === 1 || count === 4) return "5D";
+        return hand[trump].includes("Q") ? "5S" : "5H";
+    };
+
+    const keycardAnswerWithInterference = (
+        hand: Readonly<Record<Suit, readonly Rank[]>>,
+        trump: Suit,
+        interference: AuctionCallValue,
+    ): AuctionCallValue => {
+        const count = countKeyCards(hand, trump);
+        if (interference === "X") {
+            if (count === 0 || count === 3) return "XX";
+            if (count === 1 || count === 4) return "P";
+            return hand[trump].includes("Q") ? "5D" : "5C";
+        }
+        if (interference === "5C") {
+            if (count === 0 || count === 3) return "X";
+            if (count === 1 || count === 4) return "P";
+            return hand[trump].includes("Q") ? "5H" : "5D";
+        }
+        return count % 2 === 0 ? "X" : "P";
+    };
+
+    const answerQuantitativeNotrump = (
+        hand: Readonly<Record<Suit, readonly Rank[]>>,
+        auction: readonly (PublicAuctionCall & { readonly call: ContractBid })[],
+    ): AuctionDecision => {
+        const points = highCardPoints(hand);
+        const opening = auction[0]?.call;
+        if (opening === "1NT") {
+            return points >= 17
+                ? call("6NT", "Accept the quantitative 4NT invitation with 17 HCP.")
+                : call("P", "Decline the quantitative 4NT invitation with 15-16 HCP.");
+        }
+        if (opening === "2NT" || auction.some((entry) => entry.call === "3NT" && entry.player !== auction[0]?.player)) {
+            return points >= 12
+                ? call("6NT", "Accept the quantitative invitation opposite a strong balanced opening.", "inferred")
+                : call("P", "Decline the quantitative invitation.", "inferred");
+        }
+        return unsupported("4NT has no agreed trump suit or recognized quantitative context.");
+    };
+
+    const answerNewMinorForcing = (
+        hand: Readonly<Record<Suit, readonly Rank[]>>,
+        bids: readonly (PublicAuctionCall & { readonly call: ContractBid })[],
+    ): AuctionDecision => {
+        const opening = bids[0]?.call;
+        const response = bids[1]?.call;
+        const openerRebidCall = bids[2]?.call;
+        const forceCall = bids[3]?.call;
+        if (opening === undefined || response === undefined || openerRebidCall === undefined || forceCall === undefined) {
+            return unsupported("The New Minor Forcing auction is incomplete.");
+        }
+        const openingSuit = suitForCall(opening);
+        const responseSuit = suitForCall(response);
+        if (openingSuit === null || responseSuit === null) {
+            return unsupported("New Minor Forcing requires a natural opening and response.");
+        }
+        const points = highCardPoints(hand);
+        const forceSuit = suitForCall(forceCall);
+
+        if (suitLength(hand, responseSuit) >= 3) {
+            const bid = minimumLegalBid(responseSuit, forceCall, 2);
+            if (bid !== null) {
+                return call(bid, `Show three-card support for responder's ${responseSuit} after New Minor Forcing.`);
+            }
+        }
+
+        const otherMajor = responseSuit === "hearts" ? "spades" : "hearts";
+        if (suitLength(hand, otherMajor) >= 4) {
+            const bid = minimumLegalBid(otherMajor, forceCall, 2);
+            if (bid !== null) {
+                return call(bid, `Show four ${otherMajor} after New Minor Forcing.`);
+            }
+        }
+
+        if (suitLength(hand, openingSuit) >= 5) {
+            const bid = minimumLegalBid(openingSuit, forceCall, 2);
+            if (bid !== null) {
+                return call(bid, `Show the five-card ${openingSuit} opening suit after New Minor Forcing.`);
+            }
+        }
+
+        if (isBalanced(hand)) {
+            const notrumpLevel = points >= 14 ? 3 : 2;
+            const notrump = ntCall(notrumpLevel);
+            if (bidOrder(notrump) !== null && bidOrder(forceCall) !== null &&
+                (bidOrder(notrump) ?? -1) > (bidOrder(forceCall) ?? Number.MAX_SAFE_INTEGER)) {
+                return call(notrump, `Show a balanced ${points}-HCP hand after New Minor Forcing.`);
+            }
+        }
+
+        const forceSuitLength = forceSuit === null ? 0 : suitLength(hand, forceSuit);
+        if (forceSuit !== null && forceSuitLength >= 5) {
+            const bid = minimumLegalBid(forceSuit, forceCall, 3);
+            if (bid !== null) return call(bid, `Show a five-card ${forceSuit} suit after New Minor Forcing.`);
+        }
+        return unsupported("The opener's shape after New Minor Forcing is not resolved by the handbook rules implemented here.");
+    };
+
+    const answerFourthSuitForcing = (
+        hand: Readonly<Record<Suit, readonly Rank[]>>,
+        bids: readonly (PublicAuctionCall & { readonly call: ContractBid })[],
+    ): AuctionDecision => {
+        const openingSuit = bids[0] === undefined ? null : suitForCall(bids[0].call);
+        const responseSuit = bids[1] === undefined ? null : suitForCall(bids[1].call);
+        const forceSuit = bids[3] === undefined ? null : suitForCall(bids[3].call);
+        const currentBid = bids[3]?.call;
+        if (openingSuit === null || responseSuit === null || forceSuit === null || currentBid === undefined) {
+            return unsupported("The Fourth Suit Forcing auction is incomplete.");
+        }
+
+        if (suitLength(hand, responseSuit) >= 3) {
+            const support = minimumLegalBid(responseSuit, currentBid, 2);
+            if (support !== null) {
+                return call(support, `Show three-card support for responder's ${responseSuit} before describing a stopper.`);
+            }
+        }
+
+        if (hasStopper(hand, forceSuit)) {
+            const points = highCardPoints(hand);
+            if (points <= 13) {
+                return call("3NT", "Use fast arrival to show a minimum hand with a stopper in the fourth suit.");
+            }
+            const notrump = minimumNotrumpBid(currentBid, 2);
+            if (notrump === "2NT" || notrump === "3NT") {
+                return call(notrump, `Show a stopper in ${forceSuit} after Fourth Suit Forcing.`);
+            }
+        }
+
+        const sideSuits = BID_SUITS.filter(
+            (suit) => suit !== openingSuit && suit !== responseSuit && suit !== forceSuit &&
+                suitLength(hand, suit) >= 5,
+        );
+        const sideSuit = chooseLongestSuit(hand, sideSuits, "Fourth Suit Forcing rebid");
+        if (sideSuit.kind === "ambiguous") return ambiguous(sideSuit.message);
+        if (sideSuit.kind === "selected") {
+            const bid = minimumLegalBid(sideSuit.suit, currentBid, 2);
+            if (bid !== null) return call(bid, `Show a five-card ${sideSuit.suit} suit after Fourth Suit Forcing.`);
+        }
+
+        const openingRebidSuit = suitForCall(bids[2]?.call ?? "1NT");
+        if (openingRebidSuit !== null) {
+            const bid = minimumLegalBid(openingRebidSuit, currentBid, 2);
+            if (bid !== null) {
+                return call(bid, `Rebid the higher of opener's previously shown suits while denying a fourth-suit stopper.`);
+            }
+        }
+        return unsupported("The opener cannot show support, a safe stopper, or a further natural suit after Fourth Suit Forcing.");
+    };
+
+    const isNewMinorForcingAuction = (
+        bids: readonly (PublicAuctionCall & { readonly call: ContractBid })[],
+    ): boolean => {
+        if (bids.length < 4) return false;
+        const openingSuit = bids[0] === undefined ? null : suitForCall(bids[0].call);
+        const responseSuit = bids[1] === undefined ? null : suitForCall(bids[1].call);
+        const openerCall = bids[2]?.call;
+        const forceSuit = bids[3] === undefined ? null : suitForCall(bids[3].call);
+        if (openingSuit === null || responseSuit === null || forceSuit === null || openerCall === undefined) return false;
+        const openerSuit = suitForCall(openerCall);
+        const newMinor = forceSuit === "clubs" || forceSuit === "diamonds";
+        const isPosition = openerCall === "1NT" || openerCall === "2NT" ||
+            (openerSuit === openingSuit && Number(openerCall[0]) === 2);
+        return newMinor && isPosition &&
+            forceSuit !== openingSuit && forceSuit !== responseSuit && forceSuit !== openerSuit;
+    };
+
+    const isFourthSuitForcingAuction = (
+        bids: readonly (PublicAuctionCall & { readonly call: ContractBid })[],
+    ): boolean => {
+        if (bids.length < 4) return false;
+        const firstThree = bids.slice(0, 3).map((entry) => suitForCall(entry.call));
+        const fourth = bids[3] === undefined ? null : suitForCall(bids[3].call);
+        if (fourth === null || firstThree.some((suit) => suit === null)) return false;
+        const named = new Set(firstThree);
+        return named.size === 3 && !named.has(fourth);
+    };
+
+    const controlsSuit = (
+        hand: Readonly<Record<Suit, readonly Rank[]>>,
+        suit: Suit,
+    ): { readonly first: boolean; readonly second: boolean } => {
+        const ranks = new Set(hand[suit]);
+        return {
+            first: ranks.has("A") || hand[suit].length === 0,
+            second: ranks.has("K") || hand[suit].length === 1,
+        };
+    };
+
+    const chooseCueBid = (
+        hand: Readonly<Record<Suit, readonly Rank[]>>,
+        player: Direction,
+        auction: readonly PublicAuctionCall[],
+        trump: Suit,
+    ): AuctionDecision | null => {
+        if (highCardPoints(hand) < 16) return null;
+        const sameSideBids = auction.filter(
+            (entry) => isBid(entry.call) && samePartnership(entry.player, player),
+        );
+        const cueBids = new Set(
+            sameSideBids
+                .filter((entry) => {
+                    const suit = suitForCall(entry.call);
+                    return suit !== null && suit !== trump && Number(entry.call[0]) >= 3;
+                })
+                .map((entry) => suitForCall(entry.call))
+                .filter((suit): suit is Suit => suit !== null),
+        );
+        const alreadyCalled = new Set(
+            sameSideBids
+                .map((entry) => suitForCall(entry.call))
+                .filter((suit): suit is Suit => suit !== null),
+        );
+        const lastBid = lastContractBid(auction);
+        if (lastBid === undefined) return null;
+
+        const controlledUnbidSuits = BID_SUITS.filter((suit) => {
+            if (suit === trump || cueBids.has(suit) || alreadyCalled.has(suit)) return false;
+            const controls = controlsSuit(hand, suit);
+            return controls.first;
+        });
+        const firstControl = controlledUnbidSuits[0];
+        if (firstControl !== undefined) {
+            const cue = minimumLegalBid(firstControl, lastBid.call, 3);
+            const gameOrder = bidOrder(gameCallFor(trump));
+            if (cue !== null && bidOrder(cue) !== null && gameOrder !== null &&
+                (bidOrder(cue) ?? 0) <= gameOrder) {
+                return call(cue, `Show first-round control in ${firstControl} with slam interest.`);
+            }
+        }
+
+        const secondControlSuit = BID_SUITS.find((suit) => {
+            if (suit === trump || cueBids.has(suit) || alreadyCalled.has(suit)) return false;
+            return controlsSuit(hand, suit).second;
+        });
+        if (secondControlSuit !== undefined) {
+            const cue = minimumLegalBid(secondControlSuit, lastBid.call, 3);
+            const gameOrder = bidOrder(gameCallFor(trump));
+            if (cue !== null && bidOrder(cue) !== null && gameOrder !== null &&
+                (bidOrder(cue) ?? 0) <= gameOrder) {
+                return call(cue, `Show second-round control in ${secondControlSuit} after partner's cue-bid.`);
+            }
+        }
+        return null;
+    };
+
+    const continueUncontestedAuction = (
+        hand: Readonly<Record<Suit, readonly Rank[]>>,
+        player: Direction,
+        auction: readonly PublicAuctionCall[],
+        bids: readonly (PublicAuctionCall & { readonly call: ContractBid })[],
+    ): AuctionDecision => {
+        const latest = bids[bids.length - 1];
+        if (latest === undefined) return suggestOpeningCall(hand);
+
+        if (isGerberQuestion(bids)) return call(gerberAnswer(hand), "Answer the Roman Gerber ace inquiry.");
+
+        const agreedTrump = agreedTrumpSuit(hand, auction);
+        const lastNonPass = lastNonPassCall(auction);
+        if (lastNonPass?.call === "4NT") {
+            if (agreedTrump !== null) {
+                return call(keycardAnswer(hand, agreedTrump), `Show ${countKeyCards(hand, agreedTrump)} key cards in response to RKCB.`);
+            }
+            return answerQuantitativeNotrump(hand, bids);
+        }
+
+        if (latest.call === "4C" && isGerberQuestion(bids.slice(0, -1))) {
+            return call(gerberAnswer(hand), "Answer the Roman Gerber ace inquiry.");
+        }
+
+        if (bids.length >= 5 && agreedTrump !== null &&
+            (latest.call === "5C" || latest.call === "5D" || latest.call === "5H" || latest.call === "5S")) {
+            const previous = bids[bids.length - 2];
+            if (previous?.call === "4NT" && previous.player !== latest.player) {
+                const ownKeyCards = countKeyCards(hand, agreedTrump);
+                const exactTwoKeycards = latest.call === "5H" || latest.call === "5S";
+                if (exactTwoKeycards && ownKeyCards >= 2 && highCardPoints(hand) >= 15) {
+                    const slam = bidCall(gameLevelFor(agreedTrump) + 2, agreedTrump);
+                    return call(slam, "Continue to small slam after the RKCB response shows two key cards.", "inferred");
+                }
+                return call("P", "Stop at the five-level because the RKCB response does not establish a safe slam.");
+            }
+        }
+
+        if (bids.length >= 4 && isNewMinorForcingAuction(bids)) {
+            return answerNewMinorForcing(hand, bids);
+        }
+        if (bids.length >= 4 && isFourthSuitForcingAuction(bids)) {
+            return answerFourthSuitForcing(hand, bids);
+        }
+
+        if (isGameOrHigher(latest.call)) {
+            if (agreedTrump !== null && highCardPoints(hand) >= 18) {
+                const cue = chooseCueBid(hand, player, auction, agreedTrump);
+                if (cue !== null) return cue;
+            }
+            return call("P", "Pass the game contract unless the auction establishes a safe slam try.");
+        }
+
+        if (agreedTrump !== null) {
+            const cue = chooseCueBid(hand, player, auction, agreedTrump);
+            if (cue !== null) return cue;
+            const game = gameCallFor(agreedTrump);
+            if (bidOrder(game) !== null && bidOrder(latest.call) !== null &&
+                (bidOrder(game) ?? 0) > (bidOrder(latest.call) ?? Number.MAX_SAFE_INTEGER) &&
+                highCardPoints(hand) >= 13) {
+                return call(game, `Choose game in the agreed ${agreedTrump} fit.`, "inferred");
+            }
+        }
+
+        if (isBalanced(hand) && highCardPoints(hand) >= 13 &&
+            (bidOrder("3NT") ?? 0) > (bidOrder(latest.call) ?? Number.MAX_SAFE_INTEGER)) {
+            return call("3NT", "Choose notrump game with a balanced game-going hand.", "inferred");
+        }
+
+        const longMajor = chooseLongestSuit(
+            hand,
+            (["hearts", "spades"] as const).filter((suit) => suitLength(hand, suit) >= 5),
+            "game-going major continuation",
+        );
+        if (longMajor.kind === "ambiguous") return ambiguous(longMajor.message);
+        if (longMajor.kind === "selected" && highCardPoints(hand) >= 13) {
+            const game = gameCallFor(longMajor.suit);
+            if (bidOrder(game) !== null && bidOrder(latest.call) !== null &&
+                (bidOrder(game) ?? 0) > (bidOrder(latest.call) ?? Number.MAX_SAFE_INTEGER)) {
+                return call(game, `Choose game in the long ${longMajor.suit} suit.`, "inferred");
+            }
+        }
+
+        if (auction.length >= 64) return unsupported("The auction continuation exceeded the safe generation limit.");
+        return call("P", "Stop below game because no implemented continuation promises enough strength or fit.", "inferred");
+    };
+
+    const suitsNotYetBid = (
+        hand: Readonly<Record<Suit, readonly Rank[]>>,
+        auction: readonly PublicAuctionCall[],
+    ): Suit[] => {
+        const called = new Set(
+            auction
+                .filter((entry) => isBid(entry.call))
+                .map((entry) => suitForCall(entry.call))
+                .filter((suit): suit is Suit => suit !== null),
+        );
+        return BID_SUITS.filter((suit) => !called.has(suit) && hand[suit].length > 0);
+    };
+
+    const hasTakeoutDoubleShape = (
+        hand: Readonly<Record<Suit, readonly Rank[]>>,
+        openingSuit: Suit,
+    ): boolean => {
+        const unbid = BID_SUITS.filter((suit) => suit !== openingSuit);
+        return unbid.every((suit) => {
+            const length = suitLength(hand, suit);
+            const isMajor = suit === "hearts" || suit === "spades";
+            return length >= 4 || (length === 3 && (!isMajor || topHonorCount(hand, suit) > 0));
+        });
+    };
+
+    const michaelsSuits = (
+        hand: Readonly<Record<Suit, readonly Rank[]>>,
+        enemySuit: Suit,
+    ): readonly Suit[] | null => {
+        if (enemySuit === "clubs" || enemySuit === "diamonds") {
+            return ["hearts", "spades"];
+        }
+        const otherMajor = enemySuit === "hearts" ? "spades" : "hearts";
+        const minor = chooseLongestSuit(hand, ["clubs", "diamonds"], "Michaels minor");
+        if (minor.kind === "ambiguous") return null;
+        if (minor.kind === "selected") return [otherMajor, minor.suit];
+        return null;
+    };
+
+    const michaelsPossibleSuits = (enemySuit: Suit): readonly Suit[] => {
+        if (enemySuit === "clubs" || enemySuit === "diamonds") {
+            return ["hearts", "spades"];
+        }
+        return [
+            enemySuit === "hearts" ? "spades" : "hearts",
+            "clubs",
+            "diamonds",
+        ];
+    };
+
+    const unusualNotrumpSuits = (enemySuit: Suit): readonly Suit[] => {
+        const suits = BID_SUITS.filter((suit) => suit !== enemySuit);
+        return suits.slice(0, 2);
+    };
+
+    const chooseStrongestNaturalOvercall = (
+        hand: Readonly<Record<Suit, readonly Rank[]>>,
+        precedingBid: ContractBid,
+        excludedSuit?: Suit,
+    ): AuctionDecision | null => {
+        const points = highCardPoints(hand);
+        const candidates = BID_SUITS.flatMap((suit) => {
+            if (suit === excludedSuit) return [];
+            const length = suitLength(hand, suit);
+            const honors = topHonorCount(hand, suit);
+            const minimum = minimumLegalBid(suit, precedingBid);
+            if (minimum === null) return [];
+            const level = Number(minimum[0]);
+            const isJump = level > 1 && bidOrder(minimum) !== null &&
+                minimumLegalBid(suit, precedingBid, 1) !== minimum;
+
+            if (isJump) {
+                if (points >= 6 && points <= 11 &&
+                    ((level === 2 && length === 6) || (level === 3 && length === 7))) {
+                    return [{ suit, bid: minimum, quality: length }];
+                }
+                return [];
+            }
+            if (level === 1 && length >= 5 &&
+                points >= 9 && points <= 17 &&
+                (points >= 12 || honors >= 2)) {
+                return [{ suit, bid: minimum, quality: length }];
+            }
+            if (level === 2 && length >= 5 && honors >= 2 &&
+                ((points >= 11 && points <= 12 && length >= 6) ||
+                    (points >= 13 && points <= 17))) {
+                return [{ suit, bid: minimum, quality: length }];
+            }
+            if (level >= 3 && points >= 6 && points <= 11 && length === 7) {
+                return [{ suit, bid: minimum, quality: length }];
+            }
+            return [];
+        });
+
+        if (candidates.length === 0) return null;
+        const longest = Math.max(...candidates.map((entry) => entry.quality));
+        const best = candidates.filter((entry) => entry.quality === longest);
+        const choice = chooseLongestSuit(
+            hand,
+            best.map((entry) => entry.suit),
+            "natural overcall",
+            QUALITY_AWARE_SUIT_ORDER,
+        );
+        if (choice.kind === "ambiguous") return ambiguous(choice.message);
+        if (choice.kind !== "selected") return null;
+        const selected = best.find((entry) => entry.suit === choice.suit);
+        return selected === undefined
+            ? null
+            : call(
+                selected.bid,
+                `Make a natural ${selected.bid} overcall with ${points} HCP and ${selected.quality} ${selected.suit}.${suitTieBreakExplanation(choice)}`,
+                choice.basis ?? "handbook",
+            );
+    };
+
+    const directOvercallAgainstOneSuit = (
+        hand: Readonly<Record<Suit, readonly Rank[]>>,
+        opening: ContractBid,
+    ): AuctionDecision => {
+        const openingSuit = suitForCall(opening);
+        if (openingSuit === null) return unsupported("A natural suit opening is required for this overcall.");
+        const points = highCardPoints(hand);
+        const level = Number(opening[0]);
+
+        if (opening === "2C") {
+            if (suitLength(hand, "hearts") >= 5 && suitLength(hand, "spades") >= 5 && points >= 12) {
+                return call("X", "Show both majors, at least five cards in each, over the strong 2C opening.");
+            }
+            if (suitLength(hand, "clubs") >= 5 && suitLength(hand, "diamonds") >= 5 && points >= 12) {
+                return call("2NT", "Show both minors, at least five cards in each, over the strong 2C opening.");
+            }
+            const natural = chooseStrongestNaturalOvercall(hand, opening, openingSuit);
+            return natural ?? call("P", "Pass without a two-suited or natural overcall hand.");
+        }
+
+        if (level === 1) {
+            const michaels = michaelsSuits(hand, openingSuit);
+            if (points >= 12 && michaels !== null &&
+                michaels.every((suit) => suitLength(hand, suit) >= 5)) {
+                const cue = minimumLegalBid(openingSuit, opening, 2);
+                if (cue !== null) {
+                    return call(cue, `Use Michaels to show five or more ${michaels[0]} and ${michaels[1]}.`);
+                }
+            }
+
+            const unusual = unusualNotrumpSuits(openingSuit);
+            if (points >= 16 && unusual.every((suit) => suitLength(hand, suit) >= 5)) {
+                const nt = minimumNotrumpBid(opening, 2);
+                if (nt !== null) return call(nt, `Use Unusual 2NT to show five or more ${unusual[0]} and ${unusual[1]}.`);
+            }
+
+            if (points >= 16 && points <= 18 && suitLength(hand, openingSuit) >= 6 &&
+                topHonorCount(hand, openingSuit) >= 2) {
+                const jumpCue = minimumLegalBid(openingSuit, opening, 3);
+                if (jumpCue !== null) {
+                    return call(jumpCue, "Jump-cue the opponent's suit with a six-card suit and two top honors.");
+                }
+            }
+
+            if (points >= 15 && points <= 18 && isBalanced(hand) && hasStopper(hand, openingSuit)) {
+                const nt = minimumNotrumpBid(opening);
+                if (nt === "1NT") return call(nt, "Overcall 1NT with 15-18 HCP, a balanced hand, and a stopper.");
+            }
+
+            const natural = chooseStrongestNaturalOvercall(hand, opening, openingSuit);
+            if (natural !== null) return natural;
+            if (points >= 12 &&
+                (points >= 18 || hasTakeoutDoubleShape(hand, openingSuit))) {
+                return call("X", "Make a takeout double with support for the unbid suits or 18+ HCP.");
+            }
+            return call("P", "Pass without a qualifying natural overcall, two-suited call, or takeout double.");
+        }
+
+        if (level === 2 && (openingSuit === "diamonds" || openingSuit === "hearts" || openingSuit === "spades")) {
+            if (points >= 15 && points <= 18 && isBalanced(hand) && hasStopper(hand, openingSuit)) {
+                return call("2NT", "Overcall 2NT with 15-18 HCP, a balanced hand, and a stopper.");
+            }
+            if (points >= 19 && isBalanced(hand) && hasStopper(hand, openingSuit)) {
+                return call("3NT", "Overcall 3NT with 19+ HCP, a balanced hand, and a stopper.");
+            }
+
+            const strongSuits = BID_SUITS.flatMap((suit) => {
+                if (suit === openingSuit) return [];
+                const bid = minimumLegalBid(suit, opening);
+                if (bid === null) return [];
+                const levelNeeded = Number(bid[0]);
+                const length = suitLength(hand, suit);
+                const qualifies = (levelNeeded === 2 && points >= 12 && points <= 17 && length >= 5) ||
+                    (levelNeeded >= 3 && points >= 15 && points <= 17 && length >= 5);
+                return qualifies ? [{ suit, bid, length }] : [];
+            });
+            if (strongSuits.length > 0) {
+                const longest = Math.max(...strongSuits.map((entry) => entry.length));
+                const best = strongSuits.filter((entry) => entry.length === longest);
+                if (best.length > 1) {
+                    return ambiguous("Two natural overcalls over the weak two qualify with equal suit length.");
+                }
+                const selected = best[0];
+                if (selected !== undefined) {
+                    return call(selected.bid, `Make a strong natural overcall with ${selected.length} ${selected.suit}.`);
+                }
+            }
+            if (points >= 12) return call("X", "Make a takeout double of the weak two with 12+ HCP.");
+            return chooseStrongestNaturalOvercall(hand, opening, openingSuit) ??
+                call("P", "Pass without a qualifying takeout double or natural overcall.");
+        }
+
+        if (level >= 4) {
+            const fiveCardSuits = BID_SUITS.filter(
+                (suit) => suit !== openingSuit && suitLength(hand, suit) >= 5,
+            );
+            if (points >= 16 && fiveCardSuits.length >= 2) {
+                return call("4NT", "Show two other five-card suits over a high-level preempt.");
+            }
+            const longSuit = chooseLongestSuit(
+                hand,
+                BID_SUITS.filter((suit) => suit !== openingSuit && suitLength(hand, suit) >= 6),
+                "natural overcall over a high-level preempt",
+            );
+            if (longSuit.kind === "ambiguous") return ambiguous(longSuit.message);
+            if (points >= 16 && longSuit.kind === "selected") {
+                const bid = minimumLegalBid(longSuit.suit, opening, 5);
+                if (bid !== null) return call(bid, `Show a strong six-card ${longSuit.suit} suit over the preempt.`);
+            }
+            if (points >= 16 && suitLength(hand, openingSuit) >= 1) {
+                return call("X", "Make a penalty double of a four-level-or-higher preempt with 16+ HCP.");
+            }
+            return call("P", "Pass without a penalty double or strong natural overcall.");
+        }
+
+        if (points >= 12 && (points >= 18 || hasTakeoutDoubleShape(hand, openingSuit))) {
+            return call("X", "Make a takeout double with opening strength and support for the unbid suits.");
+        }
+        const natural = chooseStrongestNaturalOvercall(hand, opening, openingSuit);
+        return natural ?? call("P", "Pass without a qualifying natural overcall.");
+    };
+
+    const directOvercallAgainstOneNotrump = (
+        hand: Readonly<Record<Suit, readonly Rank[]>>,
+    ): AuctionDecision => {
+        const points = highCardPoints(hand);
+        if (points >= 16) return call("X", "Double the 1NT opening for penalty with 16+ HCP.");
+
+        if (points >= 12 && suitLength(hand, "hearts") >= 4 && suitLength(hand, "spades") >= 4) {
+            const bothMajors = chooseLongestSuit(hand, ["hearts", "spades"], "Reverse Cappelletti majors");
+            if (bothMajors.kind === "ambiguous") {
+                if (suitLength(hand, "hearts") >= 5 && suitLength(hand, "spades") >= 5) {
+                    return call("2C", "Show both majors, at least five cards in each, in Reverse Cappelletti.");
+                }
+            }
+            if (bothMajors.kind === "selected" &&
+                suitLength(hand, bothMajors.suit) >= 5 &&
+                suitLength(hand, bothMajors.suit === "hearts" ? "spades" : "hearts") >= 4) {
+                return call("2C", "Show both majors in Reverse Cappelletti.");
+            }
+        }
+
+        const sixCardSuits = BID_SUITS.filter((suit) => suitLength(hand, suit) >= 6);
+        const oneSuit = chooseLongestSuit(hand, sixCardSuits, "Reverse Cappelletti one-suit overcall");
+        if (oneSuit.kind === "ambiguous") return ambiguous(oneSuit.message);
+        if (points >= 10 && oneSuit.kind === "selected") {
+            return call("2D", `Show a six-card or longer one-suit hand in Reverse Cappelletti; suit is not yet specified.`);
+        }
+
+        const majorMinorCombos = (["hearts", "spades"] as const).flatMap((major) =>
+            BID_SUITS.slice(0, 2)
+                .filter((minor) => suitLength(hand, major) >= 5 && suitLength(hand, minor) >= 4)
+                .map((minor) => ({ major, minor, length: suitLength(hand, major) })),
+        );
+        if (points >= 12 && points <= 15 && majorMinorCombos.length > 0) {
+            const longest = Math.max(...majorMinorCombos.map((entry) => entry.length));
+            const best = majorMinorCombos.filter((entry) => entry.length === longest);
+            if (best.length > 1) return ambiguous("Both major-minor Reverse Cappelletti calls qualify equally.");
+            const selected = best[0];
+            if (selected !== undefined) {
+                return call(bidCall(2, selected.major), `Show five or more ${selected.major} and four or more ${selected.minor}.`);
+            }
+        }
+
+        if (points >= 15 && suitLength(hand, "clubs") >= 5 && suitLength(hand, "diamonds") >= 5) {
+            return call("2NT", "Show both minors, at least five cards in each, in Reverse Cappelletti.");
+        }
+
+        if (points >= 6 && points <= 11) {
+            const preempt = BID_SUITS.filter((suit) => suitLength(hand, suit) === 7);
+            const choice = chooseLongestSuit(hand, preempt, "three-level preempt over 1NT");
+            if (choice.kind === "ambiguous") return ambiguous(choice.message);
+            if (choice.kind === "selected") return call(bidCall(3, choice.suit), "Make a seven-card preempt over 1NT.");
+        }
+
+        return call("P", "Pass the 1NT opening without a Reverse Cappelletti or preemptive hand.");
+    };
+
+    const directOvercall = (
+        hand: Readonly<Record<Suit, readonly Rank[]>>,
+        opposingBid: ContractBid,
+    ): AuctionDecision => {
+        if (opposingBid === "1NT") return directOvercallAgainstOneNotrump(hand);
+        return directOvercallAgainstOneSuit(hand, opposingBid);
+    };
+
+    const responseToTakeoutDouble = (
+        hand: Readonly<Record<Suit, readonly Rank[]>>,
+        opening: ContractBid,
+    ): AuctionDecision => {
+        const openingSuit = suitForCall(opening);
+        if (openingSuit === null) return unsupported("A suit opening is required to respond to a takeout double.");
+        const points = highCardPoints(hand);
+        const penaltyCards = suitLength(hand, openingSuit);
+        if (points >= 6 && penaltyCards >= 5 && topHonorCount(hand, openingSuit) >= 2) {
+            return call("P", "Convert the takeout double to penalties with a strong five-card holding in opener's suit.");
+        }
+
+        const unbidMajors = (["hearts", "spades"] as const).filter(
+            (suit) => suit !== openingSuit && suitLength(hand, suit) >= 4,
+        );
+        const major = chooseLongestSuit(hand, unbidMajors, "response to takeout double");
+        if (major.kind === "ambiguous") return ambiguous(major.message);
+
+        if (points >= 13 && isBalanced(hand) && hasStopper(hand, openingSuit)) {
+            return call("3NT", "Choose 3NT with 13-15 HCP and a stopper in opener's suit.");
+        }
+        if (points >= 11 && points <= 12 && isBalanced(hand) && hasStopper(hand, openingSuit)) {
+            return call("2NT", "Invite game with 11-12 HCP, a balanced hand, and a stopper.");
+        }
+        if (major.kind === "selected") {
+            const level = points >= 8 && points <= 12 ? 2 : 1;
+            const bid = minimumLegalBid(major.suit, opening, level);
+            if (bid !== null) {
+                return call(bid, `Show four or more ${major.suit} after partner's takeout double.`);
+            }
+        }
+
+        const otherSuits = BID_SUITS.filter(
+            (suit) => suit !== openingSuit && suitLength(hand, suit) >= (points >= 8 ? 4 : 3),
+        );
+        const other = chooseLongestSuit(hand, otherSuits, "response to takeout double");
+        if (other.kind === "ambiguous") return ambiguous(other.message);
+        if (other.kind === "selected" && points >= 8) {
+            const bid = minimumLegalBid(other.suit, opening, 1);
+            if (bid !== null) return call(bid, `Show ${suitLength(hand, other.suit)} ${other.suit} after the takeout double.`);
+        }
+
+        if (points <= 7 && other.kind === "selected") {
+            const bid = minimumLegalBid(other.suit, opening, 1);
+            if (bid !== null) return call(bid, `Make a minimum response with three or more ${other.suit}.`);
+        }
+
+        if (points <= 7) return call("P", "Pass with 0-7 HCP and no suitable response.");
+        if (isBalanced(hand) && hasStopper(hand, openingSuit)) {
+            const nt = minimumNotrumpBid(opening);
+            if (nt !== null && Number(nt[0]) <= 2) return call(nt, "Show a balanced hand with a stopper after the takeout double.");
+        }
+        return unsupported("No legal natural, notrump, or penalty response to the takeout double applies.");
+    };
+
+    const rebidAfterTakeoutDouble = (
+        hand: Readonly<Record<Suit, readonly Rank[]>>,
+        opening: ContractBid,
+        partnerResponse: ContractBid,
+        currentHighBid: ContractBid,
+    ): AuctionDecision => {
+        const openingSuit = suitForCall(opening);
+        const responseSuit = suitForCall(partnerResponse);
+        const points = highCardPoints(hand);
+        if (openingSuit === null) return unsupported("A natural opposing opening is required after a takeout double.");
+
+        if (responseSuit !== null && suitLength(hand, responseSuit) >= 4 && points >= 15) {
+            const level = points >= 18 ? 4 : 3;
+            const raise = minimumLegalBid(responseSuit, currentHighBid, level);
+            if (raise !== null) return call(raise, "Raise partner's takeout-double response with four-card support and extra values.");
+        }
+        if (responseSuit !== null && suitLength(hand, responseSuit) >= 3 && points >= 18) {
+            const raise = minimumLegalBid(responseSuit, currentHighBid, 3);
+            if (raise !== null) return call(raise, "Invite or force game with a fit and 18+ HCP after the takeout double.");
+        }
+        if (isBalanced(hand) && points >= 19 && hasStopper(hand, openingSuit)) {
+            const notrump = minimumNotrumpBid(currentHighBid, 2);
+            if (notrump !== null) return call(notrump, "Show 19+ HCP and a stopper after partner's takeout-double response.");
+        }
+        if (points >= 18) {
+            const suit = chooseLongestSuit(
+                hand,
+                BID_SUITS.filter((candidate) =>
+                    candidate !== openingSuit && suitLength(hand, candidate) >= 5,
+                ),
+                "takeout doubler's rebid",
+            );
+            if (suit.kind === "ambiguous") return ambiguous(suit.message);
+            if (suit.kind === "selected") {
+                const bid = minimumLegalBid(suit.suit, currentHighBid, 2);
+                if (bid !== null) return call(bid, `Show a strong five-card ${suit.suit} suit after the takeout double.`);
+            }
+        }
+        return call("P", "Pass after partner's takeout-double response without extra strength.");
+    };
+
+    const respondToNaturalOvercall = (
+        hand: Readonly<Record<Suit, readonly Rank[]>>,
+        opening: ContractBid,
+        overcall: ContractBid,
+        opponentCalledSuits: readonly Suit[] = [],
+    ): AuctionDecision => {
+        const openingSuit = suitForCall(opening);
+        const overcallSuit = suitForCall(overcall);
+        const points = highCardPoints(hand);
+
+        if (overcall === "2NT") {
+            if (points >= 10 && openingSuit !== null && hasStopper(hand, openingSuit)) {
+                return call("3NT", "Raise partner's strong 2NT overcall to game with 10+ HCP and an opening-suit stopper.");
+            }
+            return call("P", "Pass partner's 2NT overcall without game-going values.");
+        }
+        if (overcallSuit === null) return unsupported("A natural suit overcall is required.");
+        const support = suitLength(hand, overcallSuit);
+
+        if (overcall === "1NT") {
+            if (points <= 7) return call("P", "Pass the 1NT overcall with 0-7 HCP.");
+            const cue = openingSuit === null ? null : minimumLegalBid(openingSuit, overcall, 2);
+            if (points >= 11 && cue !== null) return call(cue, "Cue-bid the opening suit with an invitational or stronger hand.");
+            if (isBalanced(hand) && points >= 8 && hasStopper(hand, openingSuit ?? "clubs")) {
+                return call(points >= 13 ? "3NT" : "2NT", "Invite or bid game with a balanced hand and a stopper.", "inferred");
+            }
+            return call("P", "Pass without a constructive response to the 1NT overcall.");
+        }
+
+        if (points <= 7 && support >= 4) {
+            const jump = minimumLegalBid(overcallSuit, overcall, Number(overcall[0]) + 2);
+            if (jump !== null) return call(jump, "Make a weak jump raise with four-card support.");
+        }
+        if (points >= 8 && points <= 10 && support >= 3) {
+            const raise = minimumLegalBid(overcallSuit, overcall, Number(overcall[0]) + 1);
+            if (raise !== null) return call(raise, "Raise the overcall with 8-10 HCP and three-card support.");
+        }
+
+        if (openingSuit !== null && points >= 11 && support >= 3) {
+            const cue = minimumLegalBid(openingSuit, overcall, 2);
+            if (cue !== null) return call(cue, "Cue-bid the opponent's suit with support and 11+ HCP.");
+        }
+
+        const excludedSuits = [openingSuit, overcallSuit, ...opponentCalledSuits].filter(
+            (suit): suit is Suit => suit !== null,
+        );
+        const suitCandidates = BID_SUITS.filter(
+            (suit) => suitLength(hand, suit) >= (points >= 13 ? 5 : 4),
+        );
+        const newSuit = chooseLongestSuit(
+            hand,
+            suitCandidates,
+            "new-suit response to an overcall",
+            { ...QUALITY_AWARE_SUIT_ORDER, excludedSuits },
+        );
+        if (newSuit.kind === "ambiguous") return ambiguous(newSuit.message);
+        if (newSuit.kind === "selected") {
+            const bid = minimumLegalBid(newSuit.suit, overcall, 1);
+            if (bid !== null) {
+                const level = Number(bid[0]);
+                if (level === 1 && points >= 8) {
+                    return call(
+                        bid,
+                        `Show four or more ${newSuit.suit}; a one-level new suit is forcing one round.${suitTieBreakExplanation(newSuit)}`,
+                        newSuit.basis ?? "handbook",
+                    );
+                }
+                if (level === 2 && points >= 5 && points <= 12) {
+                    return call(
+                        bid,
+                        `Show five or more ${newSuit.suit} non-forcing over the overcall.${suitTieBreakExplanation(newSuit)}`,
+                        newSuit.basis ?? "handbook",
+                    );
+                }
+                if (level >= 3 && points >= 13) {
+                    return call(
+                        bid,
+                        `Show five or more ${newSuit.suit} with game-forcing values.${suitTieBreakExplanation(newSuit)}`,
+                        newSuit.basis ?? "handbook",
+                    );
+                }
+            }
+        }
+
+        if (isBalanced(hand) && openingSuit !== null && hasStopper(hand, openingSuit)) {
+            const nt = minimumNotrumpBid(overcall);
+            if (nt === "1NT" && points >= 8 && points <= 12) return call(nt, "Show a balanced 8-12 HCP hand with a stopper.");
+            if (nt === "2NT" && points >= 11 && points <= 14) return call(nt, "Invite game with 11-14 HCP and a stopper.");
+            if (points >= 15) return call("3NT", "Bid game with a stopper and 15+ HCP.");
+        }
+
+        return call("P", "Pass without a constructive fit, forcing new suit, or notrump response.");
+    };
+
+    const respondToWeakTwoOpening = (
+        hand: Readonly<Record<Suit, readonly Rank[]>>,
+        opening: ContractBid,
+        overcall: ContractBid,
+    ): AuctionDecision => {
+        const openingSuit = suitForCall(opening);
+        const opponentSuit = suitForCall(overcall);
+        if (openingSuit === null) {
+            return unsupported("A natural weak-two opening and suit overcall are required.");
+        }
+
+        const points = highCardPoints(hand);
+        const fit = suitLength(hand, openingSuit);
+        if (overcall === "2NT") {
+            return points >= 10 && hasStopper(hand, openingSuit)
+                ? call("3NT", "Raise partner's weak two to game opposite a strong 2NT overcall.", "inferred")
+                : call("P", "Pass the opponents' 2NT overcall without game-going values.");
+        }
+        if (opponentSuit === null) {
+            return unsupported("A natural suit overcall is required after partner's weak two.");
+        }
+        if (isBalanced(hand) && points >= 10 && points <= 12 && hasStopper(hand, opponentSuit)) {
+            const notrump = minimumNotrumpBid(overcall, 2);
+            if (notrump === "2NT") {
+                return call(notrump, "Invite game with 10-12 HCP and a stopper after partner's weak two.");
+            }
+        }
+        if (points >= 13 && isBalanced(hand) && hasStopper(hand, opponentSuit)) {
+            const notrump = minimumNotrumpBid(overcall, 3);
+            if (notrump !== null) return call(notrump, "Bid notrump game with 13+ HCP and a stopper.");
+        }
+        if (fit >= 3 && points >= 16) {
+            const cue = minimumLegalBid(opponentSuit, overcall, 3);
+            if (cue !== null) return call(cue, "Cue-bid the overcall with a strong fit and game or slam interest.");
+        }
+        if (fit >= 3 && points >= 8 && points <= 15) {
+            const raise = minimumLegalBid(openingSuit, overcall, 3);
+            if (raise !== null) {
+                return call(raise, `Raise partner's weak two with ${fit}-card support and ${points} HCP.`);
+            }
+        }
+        const newSuit = chooseLongestSuit(
+            hand,
+            BID_SUITS.filter((suit) =>
+                suit !== openingSuit && suit !== opponentSuit && suitLength(hand, suit) >= 5,
+            ),
+            "response to a weak two after interference",
+        );
+        if (newSuit.kind === "ambiguous") return ambiguous(newSuit.message);
+        if (points >= 11 && newSuit.kind === "selected") {
+            const bid = minimumLegalBid(newSuit.suit, overcall, 3);
+            if (bid !== null) return call(bid, `Show a five-card ${newSuit.suit} suit with 11+ HCP after the weak-two opening.`);
+        }
+        return call("P", "Pass without a stopper, fit, or forcing new suit after partner's weak two.");
+    };
+
+    const respondToMichaels = (
+        hand: Readonly<Record<Suit, readonly Rank[]>>,
+        opening: ContractBid,
+        michaelsCall: ContractBid,
+    ): AuctionDecision => {
+        const openingSuit = suitForCall(opening);
+        const cueSuit = suitForCall(michaelsCall);
+        if (openingSuit === null || cueSuit === null) return unsupported("Michaels requires a natural opening-suit cue-bid.");
+        const shown = michaelsPossibleSuits(openingSuit);
+        const points = highCardPoints(hand);
+        const available = shown.filter((suit) => suitLength(hand, suit) >= 3);
+        const best = chooseLongestSuit(hand, available, "Michaels response");
+        if (best.kind === "ambiguous") return ambiguous(best.message);
+        if (best.kind === "selected" && points <= 9) {
+            const bid = minimumLegalBid(best.suit, michaelsCall, 2);
+            if (bid !== null) return call(bid, `Choose the better of partner's two Michaels suits, ${best.suit}.`);
+        }
+        if (points >= 10 && best.kind === "selected" && suitLength(hand, best.suit) >= 4) {
+            const nt = minimumNotrumpBid(michaelsCall, 2);
+            if (nt !== null && hasStopper(hand, openingSuit)) return call(nt, "Invite game with a stopper and support for a Michaels suit.", "inferred");
+        }
+        if (points >= 13) {
+            const bid = minimumLegalBid(cueSuit, michaelsCall, 3);
+            if (bid !== null) return call(bid, "Cue-bid again with game-forcing values after Michaels.");
+        }
+        return call("P", "Pass without a fit or invitational hand opposite Michaels.");
+    };
+
+    const respondToUnusualNotrump = (
+        hand: Readonly<Record<Suit, readonly Rank[]>>,
+        opening: ContractBid,
+        unusualCall: ContractBid,
+    ): AuctionDecision => {
+        const openingSuit = suitForCall(opening);
+        if (openingSuit === null) return unsupported("Unusual 2NT requires a natural suit opening.");
+        const shown = unusualNotrumpSuits(openingSuit);
+        const points = highCardPoints(hand);
+        const best = chooseLongestSuit(
+            hand,
+            shown.filter((suit) => suitLength(hand, suit) >= 3),
+            "Unusual 2NT response",
+        );
+        if (best.kind === "ambiguous") return ambiguous(best.message);
+        if (best.kind === "selected" && points <= 8) {
+            const bid = minimumLegalBid(best.suit, unusualCall, 3);
+            if (bid !== null) return call(bid, `Choose the better of partner's two Unusual 2NT suits, ${best.suit}.`);
+        }
+        if (points >= 9) {
+            const cue = minimumLegalBid(openingSuit, unusualCall, 3);
+            if (cue !== null) return call(cue, "Cue-bid the opponent's suit with game-forcing values.");
+        }
+        if (points >= 9 && isBalanced(hand) && hasStopper(hand, openingSuit)) {
+            return call("3NT", "Choose 3NT with game-going values and a stopper.", "inferred");
+        }
+        return call("P", "Pass without a fit or game-going hand opposite Unusual 2NT.");
+    };
+
+    const respondToUnusualVsUnusual = (
+        hand: Readonly<Record<Suit, readonly Rank[]>>,
+        opening: ContractBid,
+        overcall: ContractBid,
+        enemySuits: readonly Suit[],
+    ): AuctionDecision => {
+        const openingSuit = suitForCall(opening);
+        if (openingSuit === null || enemySuits.length !== 2) {
+            return unsupported("Unusual vs Unusual requires an opening suit and two known enemy suits.");
+        }
+
+        const points = highCardPoints(hand);
+        const orderedEnemySuits = [...enemySuits].sort(
+            (left, right) => BID_SUITS.indexOf(left) - BID_SUITS.indexOf(right),
+        );
+        const lowerEnemySuit = orderedEnemySuits[0];
+        const higherEnemySuit = orderedEnemySuits[1];
+        if (points >= 10 && suitLength(hand, openingSuit) >= 3 && lowerEnemySuit !== undefined) {
+            const cue = minimumLegalBid(lowerEnemySuit, overcall, 2);
+            if (cue !== null) return call(cue, "Cue-bid the lower enemy suit to invite or better with support for partner.");
+        }
+        if (points >= 10 && higherEnemySuit !== undefined) {
+            const cue = minimumLegalBid(higherEnemySuit, overcall, 2);
+            if (cue !== null) return call(cue, "Cue-bid the higher enemy suit to show an invitational or stronger fourth-suit hand.");
+        }
+        if (points >= 13 && isBalanced(hand) &&
+            enemySuits.some((suit) => hasStopper(hand, suit))) {
+            return call("3NT", "Choose 3NT with game values and a stopper in an enemy suit.", "inferred");
+        }
+
+        if (points <= 9 && suitLength(hand, openingSuit) >= 3) {
+            const raise = minimumLegalBid(openingSuit, overcall, 2);
+            if (raise !== null) return call(raise, "Make a non-forcing competitive raise with 6-9 HCP and three-card support.");
+        }
+
+        const sideSuits = BID_SUITS.filter(
+            (suit) => suit !== openingSuit && !enemySuits.includes(suit) && suitLength(hand, suit) >= 5,
+        );
+        const sideSuit = chooseLongestSuit(hand, sideSuits, "Unusual vs Unusual competitive suit");
+        if (sideSuit.kind === "ambiguous") return ambiguous(sideSuit.message);
+        if (sideSuit.kind === "selected") {
+            const bid = minimumLegalBid(sideSuit.suit, overcall, 2);
+            if (bid !== null) return call(bid, `Compete with five or more ${sideSuit.suit} and no forcing values.`);
+        }
+        return call("P", "Pass without a fit, a competitive five-card suit, or invitational values.");
+    };
+
+    const respondToReverseCappelletti = (
+        hand: Readonly<Record<Suit, readonly Rank[]>>,
+        overcall: ContractBid,
+    ): AuctionDecision => {
+        const points = highCardPoints(hand);
+        if (overcall === "2C") {
+            const majors = chooseLongestSuit(
+                hand,
+                (["hearts", "spades"] as const).filter((suit) => suitLength(hand, suit) >= 5),
+                "response to Reverse Cappelletti 2C",
+            );
+            if (majors.kind === "ambiguous") return ambiguous(majors.message);
+            if (points <= 9 && majors.kind === "selected") {
+                return call(bidCall(2, majors.suit), `Choose ${majors.suit} with a five-card suit opposite both majors.`);
+            }
+            if (points <= 9) return call("2D", "Ask partner to choose a major when neither major is preferred.");
+            if (points >= 10 && majors.kind === "selected" && suitLength(hand, majors.suit) >= 4) {
+                return call("2NT", "Invite game with a major fit opposite the two-suited overcall.");
+            }
+            if (points >= 10 && majors.kind === "selected") {
+                return call(bidCall(3, majors.suit), `Show a strong ${majors.suit} suit opposite both majors.`);
+            }
+            return call("2D", "Ask partner to choose a major with no clear natural continuation.");
+        }
+
+        if (overcall === "2D") {
+            const major = chooseLongestSuit(
+                hand,
+                (["hearts", "spades"] as const).filter((suit) => suitLength(hand, suit) >= 5),
+                "response to Reverse Cappelletti one-suit call",
+            );
+            if (major.kind === "ambiguous") return ambiguous(major.message);
+            if (points <= 7) return call("P", "Pass the one-suit 2D overcall with 0-7 HCP.");
+            if (points >= 8 && major.kind === "selected" && points <= 12) {
+                const bid = minimumLegalBid(major.suit, overcall, 2);
+                if (bid !== null) return call(bid, `Show a five-card ${major.suit} suit over the one-suit overcall.`);
+            }
+            if (points >= 8) return call("X", "Show 8+ HCP without a direct natural response to the one-suit overcall.");
+            return call("P", "Pass without a constructive response.");
+        }
+
+        if (overcall === "2H" || overcall === "2S") {
+            const major = overcall === "2H" ? "hearts" : "spades";
+            const fit = suitLength(hand, major);
+            if (points <= 9) {
+                if (fit >= 3) return call(bidCall(3, major), `Make a preemptive raise of partner's ${major}.`);
+                return call("P", "Pass the major-minor overcall with a weak hand and no fit.");
+            }
+            if (points >= 10 && fit >= 3) {
+                const nt = minimumNotrumpBid(overcall, 2);
+                if (nt !== null && hasStopper(hand, major)) {
+                    return call(nt, `Invite game with a stopper and support for ${major}.`, "inferred");
+                }
+                const raise = minimumLegalBid(major, overcall, 3);
+                if (raise !== null) return call(raise, `Show invitational or better support for ${major}.`);
+            }
+            if (points >= 13) {
+                const otherMajor = major === "hearts" ? "spades" : "hearts";
+                if (suitLength(hand, otherMajor) >= 5) {
+                    const bid = minimumLegalBid(otherMajor, overcall, 3);
+                    if (bid !== null) return call(bid, `Show a strong ${otherMajor} suit.`);
+                }
+            }
+            return call("P", "Pass without support or game-going values opposite the two-suited overcall.");
+        }
+
+        if (overcall === "2NT") {
+            const minor = chooseLongestSuit(
+                hand,
+                (["clubs", "diamonds"] as const).filter((suit) => suitLength(hand, suit) >= 4),
+                "response to Reverse Cappelletti minor-suit call",
+            );
+            if (minor.kind === "ambiguous") return ambiguous(minor.message);
+            if (minor.kind === "selected" && points <= 9) {
+                const bid = minimumLegalBid(minor.suit, overcall, 3);
+                if (bid !== null) return call(bid, `Choose the better minor, ${minor.suit}, opposite the two-minor call.`);
+            }
+            if (points >= 10) return call("3NT", "Choose game with 10+ HCP opposite the strong two-minor call.", "inferred");
+            return call("P", "Pass without a minor fit.");
+        }
+        return unsupported("The Reverse Cappelletti response is not covered for this overcall.");
+    };
+
+    const respondToOpposingNoTrumpOvercall = (
+        hand: Readonly<Record<Suit, readonly Rank[]>>,
+        overcall: AuctionCallValue,
+    ): AuctionDecision => {
+        if (!isBid(overcall)) {
+            if (overcall === "X") {
+                const minor = chooseLongestSuit(
+                    hand,
+                    (["clubs", "diamonds"] as const).filter((suit) => suitLength(hand, suit) >= 6),
+                    "escape suit over a doubled 1NT",
+                );
+                if (minor.kind === "ambiguous") return ambiguous(minor.message);
+                if (minor.kind === "selected" && highCardPoints(hand) <= 7) {
+                    return call("XX", `Redouble to escape to a long ${minor.suit} suit.`);
+                }
+                const major = chooseMajorOpening(hand);
+                if (highCardPoints(hand) >= 8 && major.kind === "selected" &&
+                    suitLength(hand, major.suit) >= 4) {
+                    return call("2C", "Use Stayman over the doubled 1NT opening.");
+                }
+                if (major.kind === "selected" && suitLength(hand, major.suit) >= 5) {
+                    return call(major.suit === "hearts" ? "2D" : "2H", `Transfer to ${major.suit} over the double.`);
+                }
+                return call("P", "Pass the penalty double with a balanced or unsuitable hand.", "inferred");
+            }
+            return unsupported("A natural or Reverse Cappelletti overcall is required.");
+        }
+
+        if (overcall === "2NT") {
+            if (highCardPoints(hand) <= 7) return call("P", "Pass the two-minor overcall with 0-7 HCP.");
+            if (highCardPoints(hand) >= 8) return call("X", "Show a constructive hand over the two-minor overcall.", "inferred");
+        }
+        if (overcall !== "2C" && overcall !== "2D" && overcall !== "2H" && overcall !== "2S") {
+            return unsupported("The defense to this 1NT overcall is not specified by a recognized handbook sequence.");
+        }
+
+        const points = highCardPoints(hand);
+        const knownEnemySuits: readonly Suit[] = overcall === "2C"
+            ? ["hearts", "spades"]
+            : overcall === "2H"
+                ? ["hearts"]
+                : overcall === "2S"
+                    ? ["spades"]
+                    : [];
+        const naturalSuits = BID_SUITS.filter(
+            (suit) => !knownEnemySuits.includes(suit) && suitLength(hand, suit) >= 5,
+        );
+        const natural = chooseLongestSuit(hand, naturalSuits, "Lebensohl response suit");
+        if (natural.kind === "ambiguous") return ambiguous(natural.message);
+
+        if (points >= 10 && natural.kind === "selected") {
+            const bid = minimumLegalBid(natural.suit, overcall, 3);
+            if (bid !== null) return call(bid, `Make a game-forcing natural ${natural.suit} bid over the 1NT interference.`);
+        }
+        if (points >= 10 && isBalanced(hand)) {
+            const enemySuit = suitForCall(overcall);
+            if (enemySuit !== null && !hasStopper(hand, enemySuit)) {
+                return call("3NT", "Bid 3NT directly with game values and no stopper in the enemy suit.", "inferred");
+            }
+        }
+        if (points >= 8) {
+            if (overcall !== "2D" || points >= 10) {
+                return call("X", "Show constructive values with a double after the 1NT interference.", "inferred");
+            }
+            return call("2NT", "Use Lebensohl's forcing relay with a constructive hand.");
+        }
+        if (natural.kind === "selected") {
+            const bid = minimumLegalBid(natural.suit, overcall, 2);
+            if (bid !== null) return call(bid, `Compete with a weak five-card ${natural.suit} suit.`);
+        }
+        return call("P", "Pass with a weak hand and no suitable natural suit.");
+    };
+
+    const respondToPartnerPenaltyDoubleOfNotrump = (
+        hand: Readonly<Record<Suit, readonly Rank[]>>,
+    ): AuctionDecision => {
+        const points = highCardPoints(hand);
+        if (points <= 3) {
+            const minor = chooseLongestSuit(
+                hand,
+                (["clubs", "diamonds"] as const).filter((suit) => suitLength(hand, suit) >= 6),
+                "escape from partner's penalty double of 1NT",
+            );
+            if (minor.kind === "ambiguous") return ambiguous(minor.message);
+            if (minor.kind === "selected") {
+                return call(bidCall(2, minor.suit), `Escape to a six-card ${minor.suit} suit with 0-3 HCP.`);
+            }
+        }
+        return call("P", "Pass partner's penalty double of 1NT with no safe escape.");
+    };
+
+    const respondAfterLebensohlRelay = (
+        hand: Readonly<Record<Suit, readonly Rank[]>>,
+        overcall: AuctionCallValue,
+    ): AuctionDecision => {
+        const points = highCardPoints(hand);
+        const enemySuit = suitForCall(overcall);
+        if (points >= 9 && isBalanced(hand) && enemySuit !== null && hasStopper(hand, enemySuit)) {
+            return call("3NT", "Show a stopper in the enemy suit after the Lebensohl relay.");
+        }
+
+        const longSuit = chooseLongestSuit(
+            hand,
+            BID_SUITS.filter((suit) => suitLength(hand, suit) >= 5),
+            "Lebensohl continuation suit",
+        );
+        if (longSuit.kind === "ambiguous") return ambiguous(longSuit.message);
+        if (longSuit.kind === "selected") {
+            if (longSuit.suit === "clubs" && points <= 9) {
+                return call("P", "Pass the forced 3C relay with a weak club hand.");
+            }
+            const bid = minimumLegalBid(longSuit.suit, "3C", 3);
+            if (bid !== null) {
+                return call(
+                    bid,
+                    points >= 10
+                        ? `Show a game-forcing ${longSuit.suit} suit after the Lebensohl relay.`
+                        : `Show a competitive ${longSuit.suit} suit after the Lebensohl relay.`,
+                );
+            }
+        }
+        return call("P", "Pass after the Lebensohl relay without a suitable suit or game-going notrump hand.");
+    };
+
+    const respondToOpponentDouble = (
+        hand: Readonly<Record<Suit, readonly Rank[]>>,
+        opening: ContractBid,
+    ): AuctionDecision => {
+        const openingSuit = suitForCall(opening);
+        if (openingSuit === null) return unsupported("A suit opening is required to respond to a double.");
+        const points = highCardPoints(hand);
+        const fit = suitLength(hand, openingSuit);
+        if (points <= 7 && fit >= 4) {
+            const jump = minimumLegalBid(openingSuit, opening, 3);
+            if (jump !== null) return call(jump, "Make a weak jump raise with four-card support after the double.");
+        }
+
+        const majors = (["hearts", "spades"] as const).filter(
+            (suit) => suit !== openingSuit && suitLength(hand, suit) >= 4,
+        );
+        const major = chooseLongestSuit(hand, majors, "response after an opponent's double");
+        if (major.kind === "ambiguous") return ambiguous(major.message);
+        if (major.kind === "selected" && points >= 8) {
+            const bid = minimumLegalBid(major.suit, opening, 1);
+            if (bid !== null) return call(bid, `Show four or more ${major.suit} after the double.`);
+        }
+
+        if (Number(opening[0]) === 2 && points >= 8 && points <= 10) {
+            return call("2NT", "Use the Lebensohl relay after partner's weak two is doubled.");
+        }
+
+        if (points >= 10 && major.kind !== "selected" &&
+            !(["hearts", "spades"] as const).some(
+                (suit) => suit !== openingSuit && suitLength(hand, suit) >= 5,
+            )) {
+            return call("XX", "Redouble with 10+ HCP and no five-card major.");
+        }
+
+        if (points >= 6 && points <= 9 && fit >= 3) {
+            const raise = minimumLegalBid(openingSuit, opening, 2);
+            if (raise !== null) return call(raise, "Raise the opening suit with 6-9 HCP and three-card support.");
+        }
+        if (points >= 10 && fit >= 3) {
+            const nt = minimumNotrumpBid(opening, 2);
+            if (nt !== null) return call(nt, "Invite or better with support and 10+ HCP.", "inferred");
+        }
+        if (points <= 7) return call("P", "Pass with a weak hand and no suitable raise.");
+
+        const newSuits = BID_SUITS.filter(
+            (suit) => suit !== openingSuit && suitLength(hand, suit) >= (points >= 13 ? 5 : 4),
+        );
+        const newSuit = chooseLongestSuit(hand, newSuits, "response after an opponent's double");
+        if (newSuit.kind === "ambiguous") return ambiguous(newSuit.message);
+        if (newSuit.kind === "selected") {
+            const bid = minimumLegalBid(newSuit.suit, opening, 1);
+            if (bid !== null) {
+                const level = Number(bid[0]);
+                if (level === 1 && points >= 8) return call(bid, "Show a four-card or longer new suit.");
+                if (level >= 2 && points >= 8 && points <= 12) return call(bid, "Show a five-card or longer new suit non-forcing.");
+                if (level >= 3 && points >= 13) return call(bid, "Show a five-card or longer game-forcing new suit.");
+            }
+        }
+        if (points >= 10) return call("XX", "Redouble with 10+ HCP when no more descriptive response applies.", "inferred");
+        return unsupported("No legal response to the opponent's double is covered.");
+    };
+
+    const negativeDoubleResponse = (
+        hand: Readonly<Record<Suit, readonly Rank[]>>,
+        opening: ContractBid,
+        overcall: ContractBid,
+    ): AuctionDecision => {
+        const openingSuit = suitForCall(opening);
+        const opponentSuit = suitForCall(overcall);
+        if (openingSuit === null || opponentSuit === null) {
+            return unsupported("A natural opening and overcall are required for a negative double.");
+        }
+        const points = highCardPoints(hand);
+        const overcallLevel = Number(overcall[0]);
+        const negativeDoubleAllowed = overcallLevel <= 3 || overcall === "4C";
+        const threshold = overcallLevel === 1 ? 8 : overcallLevel === 2 ? 10 :
+            overcall === "4C" ? 10 : overcallLevel === 3 ? 13 : Number.POSITIVE_INFINITY;
+        const availableMajors = (["hearts", "spades"] as const).filter(
+            (suit) => suit !== openingSuit && suit !== opponentSuit && suitLength(hand, suit) >= 4,
+        );
+        const target = chooseLongestSuit(hand, availableMajors, "negative double");
+        if (target.kind === "ambiguous") return ambiguous(target.message);
+        const availableSuits = BID_SUITS.filter(
+            (suit) => suit !== openingSuit && suit !== opponentSuit && suitLength(hand, suit) >= 4,
+        );
+        const hasUnbidSuit = availableSuits.length > 0;
+        if (negativeDoubleAllowed && points >= threshold && hasUnbidSuit) {
+            return call(
+                "X",
+                `Make a negative double with ${points} HCP and four or more cards in an unbid suit.`,
+            );
+        }
+
+        const fit = suitLength(hand, openingSuit);
+        if (points <= 7 && fit >= 4) {
+            const jump = minimumLegalBid(openingSuit, overcall, 3);
+            if (jump !== null) return call(jump, "Make a weak jump raise with four-card support.");
+        }
+        if (points >= 6 && points <= 9 && fit >= 3) {
+            const raise = minimumLegalBid(openingSuit, overcall, 2);
+            if (raise !== null) return call(raise, "Raise opener with three-card support and 6-9 HCP.");
+        }
+        if (points >= 10 && fit >= 3) {
+            const cue = minimumLegalBid(opponentSuit, overcall, 2);
+            if (cue !== null) return call(cue, "Cue-bid the opponent's suit with support and invitational values.");
+        }
+
+        const newSuits = BID_SUITS.filter(
+            (suit) => suit !== openingSuit && suit !== opponentSuit &&
+                suitLength(hand, suit) >= (points >= 13 ? 5 : 4),
+        );
+        const newSuit = chooseLongestSuit(hand, newSuits, "new suit after an overcall");
+        if (newSuit.kind === "ambiguous") return ambiguous(newSuit.message);
+        if (newSuit.kind === "selected") {
+            const bid = minimumLegalBid(newSuit.suit, overcall, 1);
+            if (bid !== null) {
+                const level = Number(bid[0]);
+                if (level === 1 && points >= 8) return call(bid, "Show a four-card or longer new suit, forcing one round.");
+                if (level === 2 && points >= 8 && points <= 12) return call(bid, "Show a five-card or longer new suit non-forcing.");
+                if (level >= 3 && points >= 13) return call(bid, "Show a five-card or longer new suit with game-forcing values.");
+            }
+        }
+
+        if (isBalanced(hand) && hasStopper(hand, opponentSuit)) {
+            const nt = minimumNotrumpBid(overcall);
+            if (nt === "1NT" && points >= 8 && points <= 10) return call(nt, "Show 8-10 HCP and a half-stopper in the opponent's suit.");
+            if (nt === "2NT" && points >= 11 && points <= 12) return call(nt, "Invite game with 11-12 HCP and a stopper.");
+            if (points >= 13) return call("3NT", "Bid 3NT with 13+ HCP and a stopper.");
+        }
+        return call("P", "Pass without a negative double, fit raise, or constructive new-suit action.");
+    };
+
+    const openerAfterNegativeDouble = (
+        hand: Readonly<Record<Suit, readonly Rank[]>>,
+        opening: ContractBid,
+        overcall: ContractBid,
+    ): AuctionDecision => {
+        const openingSuit = suitForCall(opening);
+        const opponentSuit = suitForCall(overcall);
+        if (openingSuit === null || opponentSuit === null) return unsupported("A natural negative-double auction is required.");
+        const points = highCardPoints(hand);
+        const availableMajors = (["hearts", "spades"] as const).filter(
+            (suit) => suit !== openingSuit && suit !== opponentSuit && suitLength(hand, suit) >= 4,
+        );
+        const majorFit = chooseLongestSuit(hand, availableMajors, "opener rebid after negative double");
+        if (majorFit.kind === "ambiguous") return ambiguous(majorFit.message);
+        if (majorFit.kind === "selected") {
+            const level = points >= 15 ? 3 : 2;
+            const bid = minimumLegalBid(majorFit.suit, overcall, level);
+            if (bid !== null) return call(bid, `Show four-card support for responder's ${majorFit.suit} after the negative double.`);
+        }
+        if (points >= 18 && suitLength(hand, openingSuit) >= 6) {
+            const game = gameCallFor(openingSuit);
+            const legal = minimumLegalBid(openingSuit, overcall, Number(game[0]));
+            if (legal !== null) return call(legal, "Show a strong six-card opening suit after the negative double.");
+        }
+        if (points >= 15 && suitLength(hand, openingSuit) >= 6) {
+            const rebid = minimumLegalBid(openingSuit, overcall, 3);
+            if (rebid !== null) return call(rebid, "Show a solid six-card opening suit and game interest.");
+        }
+        if (isBalanced(hand) && hasStopper(hand, opponentSuit) &&
+            points >= 15 && Number(overcall[0]) <= 3) {
+            const nt = minimumNotrumpBid(overcall, points >= 18 ? 2 : 1);
+            if (nt !== null) return call(nt, "Show a balanced hand with a stopper after partner's negative double.");
+        }
+        if (points >= 12 && suitLength(hand, openingSuit) >= 5) {
+            const rebid = minimumLegalBid(openingSuit, overcall, 2);
+            if (rebid !== null) return call(rebid, "Rebid the opening suit when no four-card major fit is available.");
+        }
+        return call("P", "Pass after the negative double when no descriptive rebid is available.", "inferred");
+    };
+
+    const openerAfterCompetitivePass = (
+        hand: Readonly<Record<Suit, readonly Rank[]>>,
+        opening: ContractBid,
+        overcall: ContractBid,
+    ): AuctionDecision => {
+        const openingSuit = suitForCall(opening);
+        const enemySuit = suitForCall(overcall);
+        const points = highCardPoints(hand);
+        if (openingSuit === null || enemySuit === null) return unsupported("A natural opening and overcall are required.");
+
+        if (points >= 18 && suitLength(hand, enemySuit) <= 2) {
+            return call("X", "Reopen with a takeout double when strong and short in the opponent's suit.", "inferred");
+        }
+        if (isBalanced(hand) && hasStopper(hand, enemySuit)) {
+            if (points >= 18) {
+                const nt = minimumNotrumpBid(overcall, 2);
+                if (nt !== null) return call(nt, "Show a balanced 18-19 HCP hand with a stopper.", "inferred");
+            }
+            if (points >= 12 && points <= 14) {
+                const nt = minimumNotrumpBid(overcall);
+                if (nt !== null) return call(nt, "Show a balanced 12-14 HCP hand with a stopper.", "inferred");
+            }
+        }
+        if (points >= 15 && suitLength(hand, openingSuit) >= 6) {
+            const rebid = minimumLegalBid(openingSuit, overcall, 2);
+            if (rebid !== null) return call(rebid, "Rebid a six-card opening suit after partner's pass.");
+        }
+        return call("P", "Pass after partner's response to the overcall.");
+    };
+
+    const respondToPartnerOvercall = (
+        hand: Readonly<Record<Suit, readonly Rank[]>>,
+        firstBid: ContractBid,
+        partnerCall: AuctionCallValue,
+        opponentCalledSuits: readonly Suit[] = [],
+    ): AuctionDecision => {
+        if (partnerCall === "X") return responseToTakeoutDouble(hand, firstBid);
+        if (!isBid(partnerCall)) {
+            return unsupported("A natural, takeout-double, or conventional overcall is required.");
+        }
+        if (firstBid === "2C" && partnerCall === "2NT") {
+            const minor = chooseLongestSuit(
+                hand,
+                (["clubs", "diamonds"] as const).filter((suit) => suitLength(hand, suit) >= 3),
+                "response to a strong-2C two-minor overcall",
+            );
+            if (minor.kind === "ambiguous") return ambiguous(minor.message);
+            if (minor.kind === "selected" && highCardPoints(hand) <= 9) {
+                const bid = minimumLegalBid(minor.suit, partnerCall, 3);
+                if (bid !== null) return call(bid, `Choose the better minor, ${minor.suit}, opposite the strong-2C two-minor overcall.`);
+            }
+            if (highCardPoints(hand) >= 10 && isBalanced(hand)) {
+                return call("3NT", "Choose game with 10+ HCP opposite the strong-2C two-minor overcall.", "inferred");
+            }
+            return call("P", "Pass without a minor fit or game-going values.");
+        }
+        if (firstBid === "1NT") return respondToReverseCappelletti(hand, partnerCall);
+
+        const openingSuit = suitForCall(firstBid);
+        const overcallSuit = suitForCall(partnerCall);
+        if (openingSuit === null || overcallSuit === null) {
+            return respondToNaturalOvercall(hand, firstBid, partnerCall, opponentCalledSuits);
+        }
+
+        if (overcallSuit === openingSuit && Number(partnerCall[0]) > Number(firstBid[0])) {
+            return respondToMichaels(hand, firstBid, partnerCall);
+        }
+        if (partnerCall === "2NT" && Number(firstBid[0]) === 1) {
+            return respondToUnusualNotrump(hand, firstBid, partnerCall);
+        }
+        return respondToNaturalOvercall(hand, firstBid, partnerCall, opponentCalledSuits);
+    };
+
+    const resolveConventionInterference = (
+        hand: Readonly<Record<Suit, readonly Rank[]>>,
+        context: AuctionContext,
+    ): RuleResolution => {
+        const opening = context.opening;
+        const latestBid = context.latestBid;
+        if (opening === undefined || latestBid === undefined ||
+            samePartnership(context.player, opening.player) ||
+            latestBid.call !== "2NT" ||
+            !samePartnership(opening.player, latestBid.player) ||
+            context.bids.length !== 2) {
+            return { kind: "not-applicable" };
+        }
+
+        const openingSuit = suitForCall(opening.call);
+        if (Number(opening.call[0]) !== 2 ||
+            (openingSuit !== "diamonds" && openingSuit !== "hearts" && openingSuit !== "spades")) {
+            return { kind: "not-applicable" };
+        }
+
+        const openingIndex = context.auction.indexOf(opening);
+        const askIndex = context.auction.indexOf(latestBid);
+        const opponentInterference = context.auction
+            .slice(openingIndex + 1, askIndex)
+            .some((entry) => entry.call !== "P" && !samePartnership(entry.player, opening.player));
+        if (opponentInterference) return { kind: "not-applicable" };
+
+        return {
+            kind: "matched",
+            decision: directOvercall(hand, opening.call),
+        };
+    };
+
+    const competitiveDecision = (
+        hand: Readonly<Record<Suit, readonly Rank[]>>,
+        context: AuctionContext,
+    ): AuctionDecision => {
+        const { player, auction } = context;
+        const allBids = context.bids;
+        const firstBid = context.opening;
+        if (firstBid === undefined) return suggestOpeningCall(hand);
+        const opponentCalledSuits = allBids
+            .filter((entry) => !samePartnership(entry.player, player))
+            .map((entry) => suitForCall(entry.call))
+            .filter((suit): suit is Suit => suit !== null);
+        const latestBid = context.latestBid;
+        if (latestBid === undefined) return suggestOpeningCall(hand);
+
+        const ownBids = allBids.filter((entry) => samePartnership(entry.player, player));
+        const ownOpening = ownBids[0];
+        const lastAction = context.lastAction;
+        const lastOwnAction = [...auction].reverse().find(
+            (entry) => samePartnership(entry.player, player) && entry.call !== "P",
+        );
+        const firstSideIsOurs = samePartnership(firstBid.player, player);
+        const lastActionIndex = lastAction === undefined ? -1 : auction.lastIndexOf(lastAction);
+        const finalTrump = suitForCall(latestBid.call);
+        if (Number(latestBid.call[0]) >= 6 &&
+            !samePartnership(latestBid.player, player) &&
+            lastAction?.call !== "X" && lastAction?.call !== "XX") {
+            const opposingSuits = new Set(
+                allBids
+                    .filter((entry) => samePartnership(entry.player, latestBid.player))
+                    .map((entry) => suitForCall(entry.call))
+                    .filter((suit): suit is Suit => suit !== null && suit !== finalTrump),
+            );
+            const voidInCalledSideSuit = [...opposingSuits].some((suit) => suitLength(hand, suit) === 0);
+            const longSideSuit = BID_SUITS.some(
+                (suit) => suit !== finalTrump && suitLength(hand, suit) >= 6,
+            );
+            if ((voidInCalledSideSuit || longSideSuit) && isLegalCall(player, "X", auction)) {
+                return call("X", "Make a Lightner double to request an unusual opening lead.", "inferred");
+            }
+        }
+        if (lastAction !== undefined && lastActionIndex >= 0 &&
+            !samePartnership(lastAction.player, player) &&
+            (lastAction.call === "X" || isBid(lastAction.call))) {
+            const precedingBid = lastContractBid(auction.slice(0, lastActionIndex));
+            if (precedingBid?.call === "4NT" && samePartnership(precedingBid.player, player)) {
+                const trump = agreedTrumpSuit(hand, auction);
+                if (trump === null) {
+                    return unsupported("RKCB interference cannot be answered because the agreed trump suit is unknown.");
+                }
+                return call(
+                    keycardAnswerWithInterference(hand, trump, lastAction.call),
+                    `Use ${lastAction.call === "X" || lastAction.call === "5C" ? "DOPI" : "DEPO"} to answer RKCB interference.`,
+                );
+            }
+        }
+        if (firstSideIsOurs && firstBid.call !== "2C" && Number(firstBid.call[0]) === 2) {
+            const opponentDoubleIndex = auction.findIndex(
+                (entry) => entry.call === "X" && !samePartnership(entry.player, player),
+            );
+            const relay = opponentDoubleIndex < 0
+                ? undefined
+                : auction.find(
+                    (entry, index) => index > opponentDoubleIndex && entry.call === "2NT" &&
+                        samePartnership(entry.player, player),
+                );
+            if (opponentDoubleIndex >= 0 && relay !== undefined) {
+                const relayIndex = auction.indexOf(relay);
+                const forcedThreeClubs = auction.find(
+                    (entry, index) => index > relayIndex && entry.call === "3C" &&
+                        samePartnership(entry.player, player),
+                );
+                if (forcedThreeClubs === undefined && player === firstBid.player &&
+                    latestBid.call === "2NT") {
+                    return call("3C", "Complete the Lebensohl relay after the weak-two opening is doubled.");
+                }
+                if (forcedThreeClubs !== undefined && player === relay.player &&
+                    latestBid.call === "3C") {
+                    return respondAfterLebensohlRelay(hand, "X");
+                }
+            }
+        }
+
+        const conventionInterference = resolveConventionInterference(hand, context);
+        if (conventionInterference.kind === "matched") return conventionInterference.decision;
+
+        if (!firstSideIsOurs) {
+            const doubleIndex = auction.findIndex(
+                (entry) => entry.call === "X" && samePartnership(entry.player, player),
+            );
+            if (doubleIndex >= 0) {
+                const partnerResponse = allBids.find(
+                    (entry) => auction.indexOf(entry) > doubleIndex &&
+                        samePartnership(entry.player, player),
+                );
+                if (partnerResponse !== undefined && latestBid !== undefined) {
+                    return rebidAfterTakeoutDouble(
+                        hand,
+                        firstBid.call,
+                        partnerResponse.call,
+                        latestBid.call,
+                    );
+                }
+            }
+        }
+
+        if (ownOpening === undefined) {
+            if (auction.some((entry) => entry.call === "X" && samePartnership(entry.player, player))) {
+                if (firstBid.call === "1NT") return respondToPartnerPenaltyDoubleOfNotrump(hand);
+                if (Number(firstBid.call[0]) >= 4) {
+                    return call("P", "Defend partner's penalty double of the high-level preempt.");
+                }
+                return responseToTakeoutDouble(hand, firstBid.call);
+            }
+            return directOvercall(hand, latestBid.call);
+        }
+
+        if (lastAction?.call === "X" && !samePartnership(lastAction.player, player)) {
+            const cueBid = lastActionIndex < 0
+                ? undefined
+                : lastContractBid(auction.slice(0, lastActionIndex));
+            const trump = agreedTrumpSuit(hand, auction);
+            const cueSuit = cueBid === undefined ? null : suitForCall(cueBid.call);
+            if (cueBid !== undefined && samePartnership(cueBid.player, player) &&
+                cueSuit !== null && cueSuit !== trump && trump !== null) {
+                const controls = controlsSuit(hand, cueSuit);
+                if (controls.first) return call("XX", `Show first-round control in the doubled ${cueSuit} cue-bid.`);
+                if (controls.second) {
+                    return chooseCueBid(hand, player, auction, trump) ??
+                        call("P", "Pass after the doubled cue-bid without a further control to show.");
+                }
+                return call("P", `Deny first- and second-round control in the doubled ${cueSuit} cue-bid.`);
+            }
+        }
+
+        if (lastAction?.call === "X") {
+            if (samePartnership(lastAction.player, player)) {
+                if (firstSideIsOurs) {
+                    const opponentBid = [...allBids].reverse().find(
+                        (entry) => !samePartnership(entry.player, player),
+                    );
+                    return opponentBid === undefined
+                        ? unsupported("A negative double requires a prior opposing contract bid.")
+                        : openerAfterNegativeDouble(hand, firstBid.call, opponentBid.call);
+                }
+                return responseToTakeoutDouble(hand, firstBid.call);
+            }
+            if (firstBid.call === "1NT" && firstSideIsOurs) {
+                return respondToOpposingNoTrumpOvercall(hand, "X");
+            }
+            if (firstSideIsOurs) return respondToOpponentDouble(hand, firstBid.call);
+            return unsupported("Responses when opponents double a competitive overcall are not implemented.");
+        }
+
+        if (lastAction?.call === "XX" && !samePartnership(lastAction.player, player)) {
+            return call("P", "Pass after the opponents' redouble unless a later bid changes the contract.", "inferred");
+        }
+
+        if (firstBid.call === "1NT" && firstSideIsOurs) {
+            const opposingBid = allBids.find((entry) => !samePartnership(entry.player, player));
+            const opposingBidIndex = opposingBid === undefined ? -1 : auction.indexOf(opposingBid);
+            const relay = auction.find(
+                (entry, index) => index > opposingBidIndex && entry.call === "2NT" &&
+                    samePartnership(entry.player, player),
+            );
+            if (opposingBid !== undefined && relay !== undefined) {
+                const relayIndex = auction.indexOf(relay);
+                const forcedThreeClubs = auction.find(
+                    (entry, index) => index > relayIndex && entry.call === "3C" &&
+                        samePartnership(entry.player, player),
+                );
+                if (forcedThreeClubs === undefined && player === firstBid.player &&
+                    latestBid.call === "2NT") {
+                    return call("3C", "Complete the Lebensohl relay by bidding 3C.");
+                }
+                if (forcedThreeClubs !== undefined && player === relay.player &&
+                    latestBid.call === "3C") {
+                    return respondAfterLebensohlRelay(hand, opposingBid.call);
+                }
+            }
+        }
+
+        if (firstBid.call === "1NT" && firstSideIsOurs && !samePartnership(latestBid.player, player)) {
+            const lastCall = lastAction?.call ?? latestBid.call;
+            if (isBid(lastCall)) {
+                return respondToOpposingNoTrumpOvercall(hand, lastCall);
+            }
+        }
+
+        if (samePartnership(latestBid.player, player)) {
+            if (!firstSideIsOurs) {
+                return respondToPartnerOvercall(
+                    hand,
+                    firstBid.call,
+                    latestBid.call,
+                    opponentCalledSuits,
+                );
+            }
+
+            if (ownOpening.player === player && ownBids.length >= 2) {
+                const partnerAction = lastOwnAction?.call;
+                if (partnerAction !== undefined && isBid(partnerAction)) {
+                    return openerRebid(hand, firstBid.call, partnerAction);
+                }
+            }
+
+            if (ownOpening.player !== player) {
+                return respondToPartnerOvercall(
+                    hand,
+                    firstBid.call,
+                    latestBid.call,
+                    opponentCalledSuits,
+                );
+            }
+            return continueUncontestedAuction(hand, player, ownBids, ownBids);
+        }
+
+        if (firstSideIsOurs) {
+            const opponentBid = [...allBids].reverse().find(
+                (entry) => !samePartnership(entry.player, player),
+            );
+            if (opponentBid === undefined) return call("P", "Pass after partner's action.");
+
+            if (ownOpening.player === player) {
+                if (lastOwnAction?.call === "X") {
+                    return openerAfterNegativeDouble(hand, firstBid.call, opponentBid.call);
+                }
+                if (ownBids.length >= 2) {
+                    const partnerAction = lastOwnAction?.call;
+                    if (partnerAction !== undefined && isBid(partnerAction)) {
+                        return openerRebid(hand, firstBid.call, partnerAction);
+                    }
+                }
+                return openerAfterCompetitivePass(hand, firstBid.call, opponentBid.call);
+            }
+
+            const openingLevel = Number(firstBid.call[0]);
+            const openingSuit = suitForCall(firstBid.call);
+            const opposingSuit = suitForCall(opponentBid.call);
+            if (openingLevel === 2 && openingSuit !== null) {
+                return respondToWeakTwoOpening(hand, firstBid.call, opponentBid.call);
+            }
+            if (openingLevel === 1 && openingSuit !== null) {
+                if (opposingSuit === openingSuit && Number(opponentBid.call[0]) > openingLevel) {
+                    return respondToUnusualVsUnusual(
+                        hand,
+                        firstBid.call,
+                        opponentBid.call,
+                        michaelsPossibleSuits(openingSuit),
+                    );
+                }
+                if (opponentBid.call === "2NT") {
+                    return respondToUnusualVsUnusual(
+                        hand,
+                        firstBid.call,
+                        opponentBid.call,
+                        unusualNotrumpSuits(openingSuit),
+                    );
+                }
+            }
+            if (openingLevel === 2 && openingSuit !== null && opponentBid.call === "2NT") {
+                return unsupported("Unusual vs Unusual is not defined after a weak-two opening.");
+            }
+            return negativeDoubleResponse(hand, firstBid.call, opponentBid.call);
+        }
+
+        return respondToNaturalOvercall(
+            hand,
+            firstBid.call,
+            latestBid.call,
+            opponentCalledSuits,
+        );
+    };
+
+    if (context !== undefined) {
+        const opening = context.opening;
+        if (opening === undefined) {
+            return unsupported("A competitive continuation requires an opening bid.");
+        }
+        if (context.isCompetitive || !samePartnership(context.player, opening.player)) {
+            return competitiveDecision(hand, context);
+        }
+        return continueUncontestedAuction(hand, context.player, context.auction, context.bids);
+    }
+
+    const forcingConvention = responderForcingConvention(hand, openingCall, responseCall, openerCall);
+    if (forcingConvention !== null) return forcingConvention;
+    if (openingCall === "1NT") return responderRebidAfterOneNotrump(hand, responseCall, openerCall);
+    if (openingCall === "2NT") return responderRebidAfterTwoNotrump(hand, responseCall, openerCall);
+    if (openingCall === "2C") return responderRebidAfterStrongTwoClubs(hand, openerCall);
+
+    const openingSuit = suitForCall(openingCall);
+    const openingLevel = Number(openingCall[0]);
+    if (openingSuit === null || Number.isNaN(openingLevel)) {
+        return unsupported(`No responder rebid is implemented after ${openingCall}.`);
+    }
+    if (openingLevel === 2 &&
+        (openingSuit === "diamonds" || openingSuit === "hearts" || openingSuit === "spades")) {
+        return responderRebidAfterWeakTwo(hand, openingSuit, responseCall, openerCall);
+    }
+    if (openingLevel === 1) {
+        return responderRebidAfterOneSuit(hand, openingCall, responseCall, openerCall);
+    }
+    return call("P", "Pass after the opening sequence.", "inferred");
+};
+
+const suggestNextCallInState = (
+    hand: Readonly<Record<Suit, readonly Rank[]>>,
+    player: Direction,
+    state: AuctionState,
+): AuctionDecision => {
+    const resolution = createAuctionContext(player, state);
+    if (resolution.kind === "invalid") return unsupported(resolution.message);
+    const context = resolution.context;
+    const auction = context.auction;
+    const opening = context.opening;
+    const matched = (decision: AuctionDecision): RuleResolution => ({ kind: "matched", decision });
+    const notApplicable = (): RuleResolution => ({ kind: "not-applicable" });
+    const ruleLayers: readonly (() => RuleResolution)[] = [
+        () => opening === undefined
+            ? matched(suggestOpeningCall(hand))
+            : notApplicable(),
+        () => opening !== undefined &&
+            (context.isCompetitive || !samePartnership(player, opening.player))
+            ? matched(responderRebid(hand, opening.call, "P", "P", context))
+            : notApplicable(),
+        () => opening?.call === "1NT" && context.bids[1]?.call === "4C"
+            ? matched(responderRebid(hand, opening.call, "P", "P", context))
+            : notApplicable(),
+        () => opening !== undefined && context.bids.length === 1
+            ? matched(responseToOpening(hand, opening.call))
+            : notApplicable(),
+        () => opening !== undefined && context.bids.length === 2
+            ? matched(openerRebid(hand, opening.call, context.bids[1]?.call ?? "P"))
+            : notApplicable(),
+        () => opening !== undefined && context.bids.length === 3
+            ? matched(responderRebid(
+                hand,
+                opening.call,
+                context.bids[1]?.call ?? "P",
+                context.bids[2]?.call ?? "P",
+            ))
+            : notApplicable(),
+        () => opening !== undefined
+            ? matched(responderRebid(hand, opening.call, "P", "P", context))
+            : notApplicable(),
+    ];
+
+    const judgment = (value: AuctionCallValue, explanation: string): AuctionDecision =>
+        call(value, explanation, "inferred", "judgment");
+    const selectNaturalSuit = (candidates: readonly Suit[]): Suit | undefined => {
+        const eligible = candidates.filter((suit) => suitLength(hand, suit) > 0);
+        if (eligible.length === 0) return undefined;
+        const longest = Math.max(...eligible.map((suit) => suitLength(hand, suit)));
+        const tied = eligible.filter((suit) => suitLength(hand, suit) === longest);
+        const quality = [...tied].sort(
+            (left, right) => suitHighCardPoints(hand, right) - suitHighCardPoints(hand, left),
+        );
+        const best = quality[0];
+        const runnerUp = quality[1];
+        if (best !== undefined && runnerUp !== undefined &&
+            suitHighCardPoints(hand, best) - suitHighCardPoints(hand, runnerUp) >= 4) {
+            return best;
+        }
+        return [...tied].sort((left, right) =>
+            BID_SUITS.indexOf(left) - BID_SUITS.indexOf(right),
+        )[longest >= 5 ? tied.length - 1 : 0];
+    };
+    const legalContracts = (): ContractBid[] => {
+        const candidates: AuctionCallValue[] = [];
+        for (let level = 1; level <= 7; level += 1) {
+            for (const suit of BID_SUITS) candidates.push(bidCall(level, suit));
+            candidates.push(ntCall(level));
+        }
+        return candidates
+            .filter((candidate): candidate is ContractBid =>
+                isBid(candidate) && isLegalCall(player, candidate, auction),
+            )
+            .sort((left, right) => (bidOrder(left) ?? 0) - (bidOrder(right) ?? 0));
+    };
+    const fallbackDecision = (cause: string): AuctionDecision => {
+        const points = highCardPoints(hand);
+        const options = legalContracts();
+        const bestContract = options[0];
+        const suitBid = (suit: Suit): ContractBid | undefined =>
+            options.find((candidate) => suitForCall(candidate) === suit);
+        const notrumpBid = options.find((candidate) => candidate.endsWith("NT"));
+
+        if (opening === undefined) {
+            if (points >= 22) return judgment("2C", `Open the strong hand naturally; ${cause}`);
+            if (isBalanced(hand) && points >= 15 && points <= 17) {
+                return judgment("1NT", `Open the balanced 15-17 range; ${cause}`);
+            }
+            if (isBalanced(hand) && points >= 20 && points <= 21) {
+                return judgment("2NT", `Open the balanced 20-21 range; ${cause}`);
+            }
+            if (isBalanced(hand) && points >= 25 && points <= 27) {
+                return judgment("3NT", `Open the balanced 25-27 range; ${cause}`);
+            }
+            if (points >= 6 && points <= 11) {
+                const sevenCardSuit = selectNaturalSuit(
+                    BID_SUITS.filter((suit) => suitLength(hand, suit) >= 7),
+                );
+                if (sevenCardSuit !== undefined) {
+                    return judgment(
+                        bidCall(3, sevenCardSuit),
+                        `Open a natural seven-card preempt; ${cause}`,
+                    );
+                }
+                const weakTwoSuit = selectNaturalSuit(
+                    (["diamonds", "hearts", "spades"] as const).filter(
+                        (suit) => suitLength(hand, suit) >= 6,
+                    ),
+                );
+                if (weakTwoSuit !== undefined) {
+                    return judgment(
+                        bidCall(2, weakTwoSuit),
+                        `Open a natural weak two; ${cause}`,
+                    );
+                }
+            }
+            if (points < 12) return judgment("P", `Pass without an opening range; ${cause}`);
+            const major = selectNaturalSuit(
+                (["hearts", "spades"] as const).filter((suit) => suitLength(hand, suit) >= 5),
+            );
+            if (major !== undefined) return judgment(bidCall(1, major), `Open the five-card major; ${cause}`);
+            const clubs = suitLength(hand, "clubs");
+            const diamonds = suitLength(hand, "diamonds");
+            const minor: Suit = clubs > diamonds || (clubs === 3 && diamonds === 3)
+                ? "clubs"
+                : "diamonds";
+            return judgment(bidCall(1, minor), `Open the longer minor naturally; ${cause}`);
+        }
+
+        const source = context.obligation.source;
+        if (context.obligation.kind === "answer" && source !== undefined) {
+            const sourceIndex = auction.indexOf(source);
+            const teamBids = context.bids.filter(
+                (entry) => auction.indexOf(entry) < sourceIndex &&
+                    samePartnership(entry.player, player),
+            );
+            const openingBid = teamBids[0];
+            const ask = source.call;
+
+            if (openingBid?.call === "1NT") {
+                if (ask === "2S") {
+                    if (suitLength(hand, "clubs") >= 4) {
+                        return judgment("3C", `Answer minor-suit Stayman with four clubs; ${cause}`);
+                    }
+                    if (suitLength(hand, "diamonds") >= 4) {
+                        return judgment("3D", `Answer minor-suit Stayman with four diamonds; ${cause}`);
+                    }
+                    return judgment("2NT", `Deny a four-card minor after minor-suit Stayman; ${cause}`);
+                }
+                if (ask === "4C") {
+                    const aces = SUITS.filter((suit) => hand[suit].includes("A"));
+                    if (aces.length === 0 || aces.length === 3) {
+                        return judgment("4D", `Answer Roman Gerber with the ace count; ${cause}`);
+                    }
+                    if (aces.length === 1 || aces.length === 4) {
+                        return judgment("4H", `Answer Roman Gerber with the ace count; ${cause}`);
+                    }
+                    const aceIndexes = aces.map((suit) => BID_SUITS.indexOf(suit)).sort((a, b) => a - b);
+                    return judgment(
+                        aceIndexes[1] !== undefined && aceIndexes[0] !== undefined &&
+                            aceIndexes[1] - aceIndexes[0] === 1 ? "4S" : "4NT",
+                        `Answer Roman Gerber with the ace locations; ${cause}`,
+                    );
+                }
+                const reply = replyToOneNotrump(hand, ask);
+                if (reply.kind === "call" && isLegalCall(player, reply.call, auction)) {
+                    return judgment(reply.call, `Complete partner's notrump convention; ${cause}`);
+                }
+            }
+
+            if (openingBid?.call === "2NT" &&
+                (ask === "3C" || ask === "3D" || ask === "3H")) {
+                const reply = replyToTwoNotrump(hand, ask);
+                if (reply.kind === "call" && isLegalCall(player, reply.call, auction)) {
+                    return judgment(reply.call, `Complete partner's notrump convention; ${cause}`);
+                }
+            }
+
+            const weakTwo = teamBids.find(
+                (entry) => Number(entry.call[0]) === 2 &&
+                    (suitForCall(entry.call) === "diamonds" ||
+                        suitForCall(entry.call) === "hearts" ||
+                        suitForCall(entry.call) === "spades"),
+            );
+            if (ask === "2NT" && weakTwo !== undefined) {
+                const suit = suitForCall(weakTwo.call);
+                if (suit !== null) {
+                    const honors = topHonorCount(hand, suit);
+                    const response = honors >= 3 ? "3NT" :
+                        points >= 9 ? (honors >= 2 ? "3S" : "3H") :
+                            honors >= 2 ? "3D" : "3C";
+                    return judgment(response, `Give the natural Ogust strength-and-quality response; ${cause}`);
+                }
+            }
+
+            if (ask === "4NT") {
+                const agreedSuit = BID_SUITS.find((suit) => {
+                    const callers = new Set(
+                        teamBids.filter((entry) => suitForCall(entry.call) === suit)
+                            .map((entry) => entry.player),
+                    );
+                    return callers.size >= 2;
+                });
+                const texasSuit = teamBids[teamBids.length - 1]?.call === "4H"
+                    ? "hearts"
+                    : teamBids[teamBids.length - 1]?.call === "4S"
+                        ? "spades" : null;
+                const trump = agreedSuit ?? texasSuit;
+                if (trump !== null) {
+                    const keyCards = SUITS.reduce(
+                        (count, suit) => count + (hand[suit].includes("A") ? 1 : 0),
+                        hand[trump].includes("K") ? 1 : 0,
+                    );
+                    const response = keyCards === 0 || keyCards === 3 ? "5C" :
+                        keyCards === 1 || keyCards === 4 ? "5D" :
+                            hand[trump].includes("Q") ? "5S" : "5H";
+                    return judgment(response, `Answer the key-card inquiry in ${trump}; ${cause}`);
+                }
+            }
+        }
+
+        if (context.obligation.mustContinue) {
+            const partnerSuits = context.bids
+                .filter((entry) => samePartnership(entry.player, player) && entry.player !== player)
+                .map((entry) => suitForCall(entry.call))
+                .filter((suit): suit is Suit => suit !== null)
+                .filter((suit) => suitLength(hand, suit) >=
+                    (suit === "hearts" || suit === "spades" ? 3 : 4));
+            const fit = selectNaturalSuit(partnerSuits);
+            const fitBid = fit === undefined ? undefined : suitBid(fit);
+            if (fitBid !== undefined) {
+                return judgment(
+                    fitBid,
+                    `Show support for partner's ${fit} while honoring the ${context.obligation.kind} obligation; ${cause}`,
+                );
+            }
+
+            const opponentsSuits = new Set(
+                context.bids.filter((entry) => !samePartnership(entry.player, player))
+                    .map((entry) => suitForCall(entry.call))
+                    .filter((suit): suit is Suit => suit !== null),
+            );
+            const naturalSuits = BID_SUITS.filter(
+                (suit) => suitLength(hand, suit) >= 4 && !opponentsSuits.has(suit),
+            );
+            const naturalSuit = selectNaturalSuit(naturalSuits);
+            const naturalSuitBid = naturalSuit === undefined ? undefined : suitBid(naturalSuit);
+            if (naturalSuit !== undefined && naturalSuitBid !== undefined) {
+                return judgment(
+                    naturalSuitBid,
+                    `Describe the best available natural suit while honoring the ${context.obligation.kind} obligation; ${cause}`,
+                );
+            }
+
+            const opponentsLastSuit = [...opponentsSuits].pop();
+            if (isBalanced(hand) &&
+                (opponentsLastSuit === undefined || hasStopper(hand, opponentsLastSuit)) &&
+                notrumpBid !== undefined) {
+                return judgment(
+                    notrumpBid,
+                    `Describe the balanced hand naturally while honoring the ${context.obligation.kind} obligation; ${cause}`,
+                );
+            }
+            if (bestContract !== undefined) {
+                return judgment(bestContract, `Continue the forcing auction with the cheapest legal call; ${cause}`);
+            }
+            return judgment("P", `No higher legal contract remains; ${cause}`);
+        }
+
+        const latestBid = context.latestBid;
+        if (latestBid === undefined) return judgment("P", `Pass after the completed auction context; ${cause}`);
+        if (samePartnership(latestBid.player, player)) {
+            if (isGameContract(latestBid.call)) {
+                return judgment("P", `Pass the reached game contract; ${cause}`);
+            }
+            const partnerBid = [...context.bids].reverse().find(
+                (entry) => samePartnership(entry.player, player) && entry.player !== player,
+            );
+            const partnerSuit = partnerBid === undefined ? null : suitForCall(partnerBid.call);
+            if (partnerSuit !== null &&
+                suitLength(hand, partnerSuit) >= (partnerSuit === "hearts" || partnerSuit === "spades" ? 3 : 4) &&
+                points >= 13) {
+                const game = gameCallForSuit(partnerSuit);
+                if (isLegalCall(player, game, auction)) {
+                    return judgment(game, `Choose game with a fit and game-going values; ${cause}`);
+                }
+                const partnerSuitBid = suitBid(partnerSuit);
+                if (partnerSuitBid !== undefined) {
+                    return judgment(
+                        partnerSuitBid,
+                        `Show a natural fit with partner; ${cause}`,
+                    );
+                }
+            }
+            if (partnerBid?.call === "2NT" && isBalanced(hand) && points >= 16 &&
+                isLegalCall(player, "3NT", auction)) {
+                return judgment("3NT", `Accept partner's notrump invitation with extra values; ${cause}`);
+            }
+            return judgment("P", `Pass when no forcing obligation or useful continuation remains; ${cause}`);
+        }
+
+        const opponentSuit = suitForCall(latestBid.call);
+        if (latestBid.call === "3NT" && points >= 18) {
+            const penaltySuit = selectNaturalSuit(
+                BID_SUITS.filter((suit) => suitLength(hand, suit) >= 5 && topHonorCount(hand, suit) >= 2),
+            );
+            if (penaltySuit !== undefined && isLegalCall(player, "X", auction)) {
+                return judgment("X", `Make a penalty double of 3NT with a strong long suit; ${cause}`);
+            }
+        }
+        const minimumPoints = latestBid.call.endsWith("NT") ? 12 :
+            Number(latestBid.call[0]) <= 1 ? 9 :
+                Number(latestBid.call[0]) === 2 ? 12 : 15;
+        const overcallSuits = BID_SUITS.filter(
+            (suit) => suit !== opponentSuit && suitLength(hand, suit) >= 5,
+        );
+        const overcallSuit = points >= minimumPoints ? selectNaturalSuit(overcallSuits) : undefined;
+        const overcallBid = overcallSuit === undefined ? undefined : suitBid(overcallSuit);
+        if (overcallSuit !== undefined && overcallBid !== undefined) {
+            return judgment(
+                overcallBid,
+                `Make a natural ${overcallSuit} continuation with a long suit and constructive values; ${cause}`,
+            );
+        }
+        return judgment("P", `Pass without a safe natural continuation; ${cause}`);
+    };
+
+    let unresolved: AuctionDecision | undefined;
+    for (const resolveLayer of ruleLayers) {
+        const result = resolveLayer();
+        if (result.kind === "matched") {
+            const candidate = result.decision;
+            if (candidate.kind === "call" &&
+                isLegalCall(player, candidate.call, auction) &&
+                (candidate.call !== "P" || !context.obligation.mustContinue)) {
+                return candidate;
+            }
+            unresolved ??= candidate;
+        }
+    }
+    const cause = unresolved?.kind === "call"
+        ? `The usual continuation was not legal or did not satisfy the auction obligation (${unresolved.call}).`
+        : unresolved?.message ?? "No exact handbook continuation applies.";
+    return fallbackDecision(cause);
+};
+
+const isAuctionState = (
+    value: readonly PublicAuctionCall[] | AuctionState,
+): value is AuctionState => "nextPlayer" in value && "partnerships" in value;
+
+const replayAuction = (
+    player: Direction,
+    auction: readonly PublicAuctionCall[],
+): AuctionStateResolution => {
+    let state = createAuctionState(auction[0]?.player ?? player);
+    for (const entry of auction) {
+        const transition = advanceAuctionState(state, entry);
+        if (transition.kind === "invalid") return transition;
+        state = transition.state;
+    }
+    return { kind: "valid", state };
+};
+
+export const suggestNextCall = (
+    hand: Readonly<Record<Suit, readonly Rank[]>>,
+    player: Direction,
+    auctionOrState: readonly PublicAuctionCall[] | AuctionState,
+): AuctionDecision => {
+    const stateResolution = isAuctionState(auctionOrState)
+        ? { kind: "valid" as const, state: auctionOrState }
+        : replayAuction(player, auctionOrState);
+    if (stateResolution.kind === "invalid") return unsupported(stateResolution.message);
+    return suggestNextCallInState(hand, player, stateResolution.state);
+};
+
+export const getAuctionContract = (calls: readonly AuctionStep[]): Contract | null => {
+    const finalBid = [...calls].reverse().find(
+        (step): step is AuctionStep & { readonly call: ContractBid } => isBid(step.call),
+    );
+    if (finalBid === undefined) return null;
+
+    const strainCode = finalBid.call.slice(1);
+    const suit = suitForCall(finalBid.call);
+    let strain: Strain;
+    if (strainCode === "NT") {
+        strain = "no-trump";
+    } else if (suit !== null) {
+        strain = suit;
+    } else {
+        return null;
+    }
+    const finalBidIndex = calls.indexOf(finalBid);
+    const doubling = calls.slice(finalBidIndex + 1).reduce<Doubling>(
+        (current, step) => step.call === "XX"
+            ? "redoubled"
+            : step.call === "X"
+                ? "doubled"
+                : current,
+        "undoubled",
+    );
+    const declarer = calls.find(
+        (step) => isBid(step.call) &&
+            samePartnership(step.player, finalBid.player) &&
+            step.call.slice(1) === strainCode,
+    )?.player ?? finalBid.player;
+
+    return {
+        level: Number(finalBid.call[0]),
+        strain,
+        declarer,
+        doubling,
+    };
+};
+
+export const generateAuction = (hands: Hands, dealer: Direction): AuctionResult => {
+    const assessment = assessDeal(hands);
+    if (!assessment.isValid) {
+        throw new Error("Auction generation requires a complete deal with 52 unique cards.");
+    }
+
+    const calls: AuctionStep[] = [];
+    let state = createAuctionState(dealer);
+
+    for (let index = 0; index < 160; index += 1) {
+        const player = state.nextPlayer;
+        const decision = suggestNextCall(hands[player], player, state);
+        if (decision.kind !== "call") {
+            return {
+                status: decision.kind,
+                dealer,
+                calls,
+                contract: null,
+                message: decision.message,
+            };
+        }
+
+        const transition = advanceAuctionState(state, {
+            player,
+            call: decision.call,
+        });
+        if (transition.kind === "invalid") {
+            return {
+                status: "unsupported",
+                dealer,
+                calls,
+                contract: null,
+                message: `The generated ${decision.call} is not legal: ${transition.message}`,
+            };
+        }
+
+        calls.push({
+            player,
+            call: decision.call,
+            explanation: decision.explanation,
+            basis: decision.basis,
+            ...(decision.confidence === undefined ? {} : { confidence: decision.confidence }),
+        });
+        state = transition.state;
+
+        if (state.status === "complete") {
+            const contract = getAuctionContract(calls);
+            if (state.hasContract && contract === null) {
+                return {
+                    status: "unsupported",
+                    dealer,
+                    calls,
+                    contract: null,
+                    message: "The completed auction has no final contract to apply.",
+                };
+            }
+            return {
+                status: state.hasContract ? "complete" : "passed-out",
+                dealer,
+                calls,
+                contract,
+                message: state.hasContract
+                    ? "The uncontested auction is complete."
+                    : "All four players passed; the board is passed out.",
+            };
+        }
+    }
+
+    return {
+        status: "unsupported",
+        dealer,
+        calls,
+        contract: null,
+        message: "The auction exceeded the safe generation limit.",
+    };
+};

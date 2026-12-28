@@ -11,9 +11,40 @@ pnpm dev
 
 Open `http://localhost:3002/`. The learned model defaults to the bundled `models/belief/manifest.json`. The model is a research pilot; its advice is not a guaranteed playable strategy.
 
+## 2/1 auction suggestions
+
+In the Solver / Challenge workspace, enter a complete deal, choose the dealer and vulnerability,
+then select **Generate auction**. The browser simulates a synthetic auction under the LW 2/1
+profile; it does not try to reconstruct how an unlabeled historical board was actually bid.
+
+The engine covers the handbook's opening ranges and suit priorities, common constructive
+responses and continuations, and selected competitive auctions. Implemented conventions include
+Stayman and transfers, Jacoby 2NT, New Minor Forcing, Fourth Suit Forcing, Michaels, Unusual 2NT,
+Reverse Cappelletti, Unusual vs Unusual, Lebensohl, Roman Gerber, RKCB with DOPI/DEPO responses,
+and Lightner doubles. It also handles natural overcalls, takeout and negative doubles, weak-two
+responses, and cue-bid control continuations. Calls based on a general-bridge supplement are
+marked **Inferred**.
+
+Equal-length natural suit choices bid four-card suits up the line and equal five-plus-card suits
+higher first. In major openings/responses, preempts, transfers, and natural overcalls, a suit with
+at least 4 more HCP in that suit overrides the rank preference; that exception is marked
+**Inferred**. Competitive natural suit responses exclude suits already bid by opponents, with
+cue-bids handled as separate actions.
+
+This is not an exhaustive bidding-system interpreter: less common continuations, unresolved
+hand-shape ties, and defenses that depend on an opponent's undisclosed agreements may be reported
+as unsupported or ambiguous rather than guessed. Vulnerability is retained as board context but
+does not yet change the implemented ranges. Each simulated call receives only that bidder's hand
+and the public auction so far. The engine validates and derives a shared auction context for each
+turn; it recognizes the Ogust 2NT inquiry when an opponent acts next instead of treating that ask
+as a natural contract. Interference over other artificial calls remains convention-specific and
+may still be reported as unsupported or ambiguous.
+
 ## Single-dummy DDS comparison
 
 Pick a bundled example or load a complete validation deal to enable the automatic DDS comparison toggle. When on, DDS refreshes its suggestion at each declarer/dummy decision. DDS uses all four hands, including both defenders' cards; the model still sees only declarer, dummy, and public play. DDS-optimal cards are highlighted separately as a perfect-information benchmark, not as single-dummy advice.
+
+In Solver / Challenge, choose **Copy board to Single-dummy advisor** in **Step 04 · Solve** to transfer the complete deal, contract, dealer, vulnerability, and a generated auction that still matches the contract. Choose the opening lead to load it as a validation board; the defenders' hands remain hidden from the model and are available for DDS comparison or optional reveal.
 
 The advisor's **Samples** field accepts any whole number from 1 to 1000. Press
 Enter or leave the field to apply the new count and rerun the analysis.
