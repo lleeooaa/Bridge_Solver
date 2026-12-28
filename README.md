@@ -25,6 +25,11 @@ and Lightner doubles. It also handles natural overcalls, takeout and negative do
 responses, and cue-bid control continuations. Calls based on a general-bridge supplement are
 marked **Inferred**.
 
+Competitive force tracking distinguishes the advancer's new-suit response from the original
+overcaller's rebid: a one-level new suit forces one round, a new suit at the three level or higher
+below game is game-forcing, and a two-level new suit is non-forcing. Rebidding the original
+overcall suit does not by itself create a game force.
+
 Equal-length natural suit choices bid four-card suits up the line and equal five-plus-card suits
 higher first. In major openings/responses, preempts, transfers, and natural overcalls, a suit with
 at least 4 more HCP in that suit overrides the rank preference; that exception is marked

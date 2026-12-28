@@ -340,6 +340,69 @@ describe("auction generation", () => {
             });
         });
 
+        it("rebids a natural overcall without making its own-suit rebid game-forcing", () => {
+            const overcaller = hand("KQ.KJ987.AK32.54");
+            const advancer = hand("AKT98.43.KQ32.54");
+            const auction: PublicAuctionCall[] = [
+                { player: "North", call: "2D" },
+                { player: "East", call: "2H" },
+                { player: "South", call: "P" },
+                { player: "West", call: "2S" },
+                { player: "North", call: "P" },
+            ];
+
+            expect(suggestNextCall(advancer, "West", auction.slice(0, 3))).toMatchObject({
+                kind: "call",
+                call: "2S",
+            });
+            expect(suggestNextCall(overcaller, "East", auction)).toMatchObject({
+                kind: "call",
+                call: "3H",
+                basis: "inferred",
+                confidence: "judgment",
+                explanation: expect.stringMatching(/not game-forcing/i),
+            });
+
+            const state = replayAuction([
+                ...auction,
+                { player: "East", call: "3H" },
+                { player: "South", call: "P" },
+            ]);
+            expect(state.partnerships.EW.force).toBeNull();
+            expect(suggestNextCall(advancer, "West", state)).toMatchObject({
+                kind: "call",
+                call: "P",
+            });
+            expect(advanceAuctionState(state, { player: "West", call: "P" }).kind).toBe("valid");
+        });
+
+        it("does not rebid an overcall suit the hand does not hold", () => {
+            expect(suggestNextCall(hand("9863.54.AK.QJ854"), "East", [
+                { player: "North", call: "2D" },
+                { player: "East", call: "2H" },
+                { player: "South", call: "P" },
+                { player: "West", call: "2S" },
+                { player: "North", call: "P" },
+            ])).toMatchObject({
+                kind: "call",
+                call: "P",
+            });
+        });
+
+        it("invites game after partner's natural 1NT response to an overcall", () => {
+            expect(suggestNextCall(hand("AK3.KJ987.A32.54"), "East", [
+                { player: "North", call: "1D" },
+                { player: "East", call: "1H" },
+                { player: "South", call: "P" },
+                { player: "West", call: "1NT" },
+                { player: "North", call: "P" },
+            ])).toMatchObject({
+                kind: "call",
+                call: "2NT",
+                explanation: expect.stringMatching(/invite/i),
+            });
+        });
+
         it("uses Michaels and Unusual 2NT for their two-suited hands", () => {
             expect(suggestNextCall(hand("AKQ32.KQJ32.2.54"), "East", [
                 { player: "North", call: "1D" },
@@ -602,6 +665,52 @@ describe("auction generation", () => {
         expect(afterOurRebid.partnerships.NS.force).toMatchObject({
             kind: "game",
             competitivePassAllowed: false,
+        });
+    });
+
+    it("tracks forcing new suits after natural overcalls by their response level", () => {
+        const oneLevelResponse = replayAuction([
+            { player: "North", call: "1C" },
+            { player: "East", call: "1H" },
+            { player: "South", call: "P" },
+            { player: "West", call: "1S" },
+            { player: "North", call: "P" },
+        ]);
+        expect(oneLevelResponse.partnerships.EW.force).toMatchObject({
+            kind: "one-round",
+            source: { player: "West", call: "1S" },
+            responder: "East",
+        });
+        expect(advanceAuctionState(oneLevelResponse, { player: "East", call: "P" })).toMatchObject({
+            kind: "invalid",
+            message: expect.stringMatching(/forcing call or inquiry/i),
+        });
+
+        const twoLevelResponse = replayAuction([
+            { player: "North", call: "1D" },
+            { player: "East", call: "1H" },
+            { player: "South", call: "P" },
+            { player: "West", call: "2C" },
+            { player: "North", call: "P" },
+        ]);
+        expect(twoLevelResponse.partnerships.EW.force).toBeNull();
+        expect(advanceAuctionState(twoLevelResponse, { player: "East", call: "P" }).kind).toBe("valid");
+
+        const threeLevelResponse = replayAuction([
+            { player: "North", call: "1D" },
+            { player: "East", call: "1H" },
+            { player: "South", call: "P" },
+            { player: "West", call: "3C" },
+            { player: "North", call: "P" },
+        ]);
+        expect(threeLevelResponse.partnerships.EW.force).toMatchObject({
+            kind: "game",
+            source: { player: "West", call: "3C" },
+            responder: null,
+        });
+        expect(advanceAuctionState(threeLevelResponse, { player: "East", call: "P" })).toMatchObject({
+            kind: "invalid",
+            message: expect.stringMatching(/forcing call or inquiry/i),
         });
     });
 

@@ -223,6 +223,15 @@ const suitForCall = (value: AuctionCallValue): Suit | null => {
     }
 };
 
+const isNaturalSuitOvercall = (opening: ContractBid, overcall: ContractBid): boolean => {
+    const openingSuit = suitForCall(opening);
+    const overcallSuit = suitForCall(overcall);
+    return opening !== "1NT" &&
+        openingSuit !== null &&
+        overcallSuit !== null &&
+        openingSuit !== overcallSuit;
+};
+
 const isBid = (value: AuctionCallValue): value is ContractBid =>
     /^[1-7](C|D|H|S|NT)$/.test(value);
 
@@ -617,19 +626,52 @@ const deriveForceFromCall = (
     source: ContractAuctionCall,
 ): AuctionForceState | null => {
     const opening = state.bids[0];
-    if (opening === undefined ||
-        !samePartnership(opening.player, source.player) ||
-        opening.player === source.player ||
+    if (opening === undefined) return null;
+    const openingSuit = suitForCall(opening.call);
+    const responseSuit = suitForCall(source.call);
+    const openingLevel = Number(opening.call[0]);
+    const responseLevel = Number(source.call[0]);
+
+    if (!samePartnership(opening.player, source.player)) {
+        const priorTeamBids = state.bids.filter(
+            (entry) => samePartnership(entry.player, source.player),
+        );
+        const partnerOvercall = priorTeamBids[0];
+        const overcallSuit = partnerOvercall === undefined
+            ? null
+            : suitForCall(partnerOvercall.call);
+        if (priorTeamBids.length !== 1 ||
+            partnerOvercall === undefined ||
+            partnerOvercall.player === source.player ||
+            samePartnership(opening.player, partnerOvercall.player) ||
+            !isNaturalSuitOvercall(opening.call, partnerOvercall.call) ||
+            responseSuit === null ||
+            responseSuit === openingSuit ||
+            responseSuit === overcallSuit ||
+            isGameContract(source.call)) {
+            return null;
+        }
+        if (responseLevel === 1) {
+            return {
+                kind: "one-round",
+                source,
+                responder: partnerOvercall.player,
+                competitivePassAllowed: false,
+            };
+        }
+        if (responseLevel >= 3) {
+            return { kind: "game", source, responder: null, competitivePassAllowed: false };
+        }
+        return null;
+    }
+
+    if (opening.player === source.player ||
         state.bids.some((entry) =>
             samePartnership(entry.player, opening.player) && entry.player !== opening.player,
         )) {
         return null;
     }
 
-    const openingSuit = suitForCall(opening.call);
-    const responseSuit = suitForCall(source.call);
-    const openingLevel = Number(opening.call[0]);
-    const responseLevel = Number(source.call[0]);
     const isMajorOpening = openingSuit === "hearts" || openingSuit === "spades";
     const isTwoOverOne = openingLevel === 1 && isMajorOpening &&
         responseLevel === 2 && responseSuit !== null && responseSuit !== openingSuit;
@@ -3675,6 +3717,196 @@ const responderRebid = (
         return respondToNaturalOvercall(hand, firstBid, partnerCall, opponentCalledSuits);
     };
 
+    const rebidAfterNaturalOvercallResponse = (
+        hand: Readonly<Record<Suit, readonly Rank[]>>,
+        opening: ContractBid,
+        overcall: ContractBid,
+        partnerResponse: ContractBid,
+        currentHighBid: ContractBid,
+        obligation: AuctionObligation,
+    ): AuctionDecision => {
+        const openingSuit = suitForCall(opening);
+        const overcallSuit = suitForCall(overcall);
+        const responseSuit = suitForCall(partnerResponse);
+        const points = highCardPoints(hand);
+        if (!isNaturalSuitOvercall(opening, overcall) || overcallSuit === null) {
+            return unsupported("A natural suit overcall is required for this rebid.");
+        }
+        if (isGameContract(partnerResponse)) {
+            return call("P", "Pass partner's game contract.");
+        }
+        if (partnerResponse === "1NT") {
+            if (isBalanced(hand) && openingSuit !== null &&
+                hasStopper(hand, openingSuit) && points >= 18) {
+                const game = minimumNotrumpBid(currentHighBid, 3);
+                if (game !== null) {
+                    return call(
+                        game,
+                        "Bid game opposite partner's natural 1NT response with extra values and an opening-suit stopper.",
+                        "inferred",
+                        "judgment",
+                    );
+                }
+            }
+            if (isBalanced(hand) && openingSuit !== null &&
+                hasStopper(hand, openingSuit) && points >= 15) {
+                const invitation = minimumNotrumpBid(currentHighBid, 2);
+                if (invitation !== null) {
+                    return call(
+                        invitation,
+                        "Invite game opposite partner's natural 1NT response with a balanced hand, extra values, and an opening-suit stopper.",
+                        "inferred",
+                        "judgment",
+                    );
+                }
+            }
+            return call(
+                "P",
+                "Pass partner's natural 1NT response without balanced invitational values.",
+                "inferred",
+                "judgment",
+            );
+        }
+        if (partnerResponse === "2NT") {
+            if (points >= 15 && isBalanced(hand) &&
+                openingSuit !== null && hasStopper(hand, openingSuit)) {
+                const game = minimumNotrumpBid(currentHighBid, 3);
+                if (game !== null) {
+                    return call(
+                        game,
+                        "Accept partner's natural 2NT invitation with a balanced hand, game values, and an opening-suit stopper.",
+                        "inferred",
+                        "judgment",
+                    );
+                }
+            }
+            return call(
+                "P",
+                "Decline partner's natural 2NT invitation without a balanced game-accepting hand.",
+                "inferred",
+                "judgment",
+            );
+        }
+        if (responseSuit === null) {
+            return unsupported("A natural suit or 2NT response is required after the overcall.");
+        }
+        if (responseSuit === overcallSuit) {
+            if (Number(partnerResponse[0]) === Number(overcall[0]) + 1 && points >= 16) {
+                const game = gameCallForSuit(overcallSuit);
+                const bid = minimumLegalBid(overcallSuit, currentHighBid, Number(game[0]));
+                if (bid !== null && isGameContract(bid)) {
+                    return call(
+                        bid,
+                        "Accept partner's simple raise with game-going values.",
+                        "inferred",
+                        "judgment",
+                    );
+                }
+            }
+            return call(
+                "P",
+                `Pass partner's raise in ${overcallSuit} without enough values to accept.`,
+                "inferred",
+                "judgment",
+            );
+        }
+        if (responseSuit === openingSuit) {
+            return unsupported("A cue-bid response to the opponent's suit is not handled as a natural new suit.");
+        }
+
+        if (points >= 15 && suitLength(hand, responseSuit) >= 3) {
+            const raise = minimumLegalBid(
+                responseSuit,
+                currentHighBid,
+                Number(partnerResponse[0]) + 1,
+            );
+            if (raise !== null) {
+                return call(
+                    raise,
+                    `Raise partner's ${responseSuit} response with a three-card fit and extra values.`,
+                    "inferred",
+                    "judgment",
+                );
+            }
+        }
+
+        const overcallLength = suitLength(hand, overcallSuit);
+        if (overcallLength >= 5 &&
+            (points >= 13 || (overcallLength >= 6 && points >= 8))) {
+            const rebid = minimumLegalBid(
+                overcallSuit,
+                currentHighBid,
+                Number(partnerResponse[0]),
+            );
+            if (rebid !== null) {
+                const explanation = obligation.mustContinue
+                    ? `Rebid the original ${overcallSuit} while continuing partner's ${obligation.kind} force.`
+                    : `Rebid the original ${overcallSuit} with extra values; this natural rebid is not game-forcing.`;
+                return call(rebid, explanation, "inferred", "judgment");
+            }
+        }
+
+        return call(
+            "P",
+            `Pass without extra values for a ${overcallSuit} rebid or a fit for partner's ${responseSuit}.`,
+            "inferred",
+            "judgment",
+        );
+    };
+
+    const respondToNaturalOvercallerRebid = (
+        hand: Readonly<Record<Suit, readonly Rank[]>>,
+        opening: ContractBid,
+        overcall: ContractBid,
+        partnerResponse: ContractBid,
+        partnerRebid: ContractBid,
+        context: AuctionContext,
+    ): AuctionDecision => {
+        const openingSuit = suitForCall(opening);
+        const overcallSuit = suitForCall(overcall);
+        const responseSuit = suitForCall(partnerResponse);
+        const rebidSuit = suitForCall(partnerRebid);
+        const points = highCardPoints(hand);
+        if (!isNaturalSuitOvercall(opening, overcall) || overcallSuit === null) {
+            return unsupported("A natural suit overcall is required to evaluate partner's rebid.");
+        }
+        if (isGameContract(partnerRebid)) {
+            return call("P", "Pass partner's reached game contract.");
+        }
+
+        if (rebidSuit !== null &&
+            (rebidSuit === overcallSuit || rebidSuit === responseSuit) &&
+            suitLength(hand, rebidSuit) >= 3 && points >= 13) {
+            const game = gameCallForSuit(rebidSuit);
+            if (isLegalCall(context.player, game, context.auction)) {
+                return call(
+                    game,
+                    `Choose game with a three-card fit for partner's ${rebidSuit} rebid and game-going values.`,
+                    "inferred",
+                    "judgment",
+                );
+            }
+        }
+
+        if (rebidSuit === overcallSuit && isBalanced(hand) && points >= 13 &&
+            openingSuit !== null && hasStopper(hand, openingSuit) &&
+            isLegalCall(context.player, "3NT", context.auction)) {
+            return call(
+                "3NT",
+                "Choose game in notrump with a balanced hand, game-going values, and an opening-suit stopper.",
+                "inferred",
+                "judgment",
+            );
+        }
+
+        return call(
+            "P",
+            `Pass partner's ${partnerRebid} rebid without a game-going fit or notrump continuation.`,
+            "inferred",
+            "judgment",
+        );
+    };
+
     const resolveConventionInterference = (
         hand: Readonly<Record<Suit, readonly Rank[]>>,
         context: AuctionContext,
@@ -3899,6 +4131,49 @@ const responderRebid = (
 
         if (samePartnership(latestBid.player, player)) {
             if (!firstSideIsOurs) {
+                if (ownOpening !== undefined &&
+                    isNaturalSuitOvercall(firstBid.call, ownOpening.call)) {
+                    const partnerResponse = ownBids[1];
+                    if (ownOpening.player === player &&
+                        ownBids.length === 2 &&
+                        partnerResponse !== undefined &&
+                        partnerResponse.player !== player &&
+                        partnerResponse.player === latestBid.player &&
+                        (partnerResponse.call.endsWith("NT") ||
+                            (suitForCall(partnerResponse.call) !== null &&
+                                suitForCall(partnerResponse.call) !== suitForCall(firstBid.call)))) {
+                        return rebidAfterNaturalOvercallResponse(
+                            hand,
+                            firstBid.call,
+                            ownOpening.call,
+                            partnerResponse.call,
+                            latestBid.call,
+                            context.obligation,
+                        );
+                    }
+
+                    const partnerRebid = ownBids[2];
+                    if (ownOpening.player !== player &&
+                        ownBids.length === 3 &&
+                        partnerResponse !== undefined &&
+                        partnerResponse.player === player &&
+                        partnerRebid !== undefined &&
+                        partnerRebid.player !== player &&
+                        partnerRebid.player === latestBid.player &&
+                        partnerRebid.call === latestBid.call &&
+                        (isGameContract(partnerRebid.call) ||
+                            suitForCall(partnerRebid.call) === suitForCall(ownOpening.call) ||
+                            suitForCall(partnerRebid.call) === suitForCall(partnerResponse.call))) {
+                        return respondToNaturalOvercallerRebid(
+                            hand,
+                            firstBid.call,
+                            ownOpening.call,
+                            partnerResponse.call,
+                            partnerRebid.call,
+                            context,
+                        );
+                    }
+                }
                 return respondToPartnerOvercall(
                     hand,
                     firstBid.call,
