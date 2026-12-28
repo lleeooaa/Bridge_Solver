@@ -90,6 +90,11 @@ export interface AuctionInquiryState {
     readonly responder: Direction;
 }
 
+export interface AuctionHcpRange {
+    readonly lowerBound: number | null;
+    readonly upperBound: number | null;
+}
+
 export interface AuctionPartnershipState {
     readonly force: AuctionForceState | null;
     readonly inquiry: AuctionInquiryState | null;
@@ -104,6 +109,7 @@ export interface AuctionState {
     readonly hasContract: boolean;
     readonly status: "active" | "complete";
     readonly partnerships: Readonly<Record<AuctionPartnership, AuctionPartnershipState>>;
+    readonly hcpRanges: Readonly<Record<Direction, AuctionHcpRange | null>>;
 }
 
 export type AuctionStateResolution =
@@ -371,9 +377,224 @@ const isGameContract = (value: AuctionCallValue): boolean => {
 const partnershipFor = (player: Direction): AuctionPartnership =>
     DIRECTIONS.indexOf(player) % 2 === 0 ? "NS" : "EW";
 
+const partnerOf = (player: Direction): Direction => {
+    switch (player) {
+        case "North": return "South";
+        case "East": return "West";
+        case "South": return "North";
+        case "West": return "East";
+    }
+};
+
+const hcpRange = (
+    lowerBound: number | null,
+    upperBound: number | null,
+): AuctionHcpRange => ({ lowerBound, upperBound });
+
+const openingHcpRange = (opening: ContractAuctionCall): AuctionHcpRange | null => {
+    if (opening.call === "1NT") return hcpRange(15, 17);
+    if (opening.call === "2C") return hcpRange(22, null);
+    if (opening.call === "2NT") return hcpRange(20, 21);
+    if (opening.call === "3NT") return hcpRange(25, 27);
+
+    const level = Number(opening.call[0]);
+    const suit = suitForCall(opening.call);
+    if (level === 1 && suit !== null) return hcpRange(12, 21);
+    if (level === 2 && (suit === "diamonds" || suit === "hearts" || suit === "spades")) {
+        return hcpRange(6, 11);
+    }
+    if (level === 3 && suit !== null) return hcpRange(0, 11);
+    return null;
+};
+
+const responderHcpRange = (
+    openingCall: ContractBid,
+    responseCall: ContractBid,
+): AuctionHcpRange | null => {
+    if (openingCall === "1NT") {
+        if (responseCall === "2C" || responseCall === "2S") return hcpRange(8, null);
+        if (responseCall === "2NT") return hcpRange(7, 9);
+        if (responseCall === "3NT") return hcpRange(10, 15);
+        if (responseCall === "3C" || responseCall === "3D") return hcpRange(6, 7);
+        if (responseCall === "4D" || responseCall === "4H") return hcpRange(9, 15);
+        if (responseCall === "4NT") return hcpRange(12, 17);
+        if (responseCall === "5NT") return hcpRange(18, null);
+        return null;
+    }
+
+    if (openingCall === "2NT") {
+        if (responseCall === "3C" || responseCall === "3NT") return hcpRange(5, null);
+        if (responseCall === "4NT") return hcpRange(9, null);
+        if (responseCall === "5NT") return hcpRange(14, null);
+        return null;
+    }
+
+    const openingSuit = suitForCall(openingCall);
+    const responseSuit = suitForCall(responseCall);
+    const openingLevel = Number(openingCall[0]);
+    const responseLevel = Number(responseCall[0]);
+    if (openingLevel === 1 && openingSuit !== null) {
+        const openingIsMajor = openingSuit === "hearts" || openingSuit === "spades";
+        if (responseCall === "1NT") return hcpRange(6, 12);
+        if (responseCall === "2NT") {
+            return openingIsMajor ? hcpRange(13, null) : hcpRange(10, 12);
+        }
+        if (responseLevel === 1 && responseSuit !== null && responseSuit !== openingSuit) {
+            return hcpRange(6, null);
+        }
+        if (responseSuit === openingSuit && responseLevel === 2) {
+            return openingIsMajor ? hcpRange(6, 9) : hcpRange(10, null);
+        }
+        if (responseSuit === openingSuit && responseLevel === 3) {
+            return openingIsMajor ? hcpRange(0, 5) : hcpRange(0, 8);
+        }
+        if (responseLevel === 2 && responseSuit !== null && responseSuit !== openingSuit) {
+            if (openingIsMajor) return hcpRange(13, null);
+            return responseSuit === "hearts" || responseSuit === "spades"
+                ? hcpRange(4, 8)
+                : hcpRange(13, null);
+        }
+        if (responseCall === "3NT") return hcpRange(13, null);
+    }
+
+    if (openingLevel === 2 &&
+        (openingSuit === "diamonds" || openingSuit === "hearts" || openingSuit === "spades")) {
+        if (responseCall === "2NT") return hcpRange(16, null);
+        if (responseCall === "3NT") return hcpRange(19, null);
+        if (responseLevel === 3 && responseSuit !== openingSuit) return hcpRange(16, null);
+        if (responseSuit === openingSuit && (responseLevel === 3 || responseLevel === 4)) {
+            return hcpRange(0, 10);
+        }
+    }
+
+    if (openingLevel === 3 && openingSuit !== null) {
+        if (responseCall === "3NT") return hcpRange(16, null);
+        if (responseSuit === openingSuit && responseLevel === 4) return hcpRange(0, 9);
+    }
+    return null;
+};
+
+const rebidHcpRange = (
+    teamBids: readonly ContractAuctionCall[],
+    player: Direction,
+    callValue: ContractBid,
+): AuctionHcpRange | null => {
+    const opening = teamBids[0];
+    const response = teamBids[1];
+    if (opening === undefined || response === undefined) return null;
+
+    const openingSuit = suitForCall(opening.call);
+    const responseSuit = suitForCall(response.call);
+    const callSuit = suitForCall(callValue);
+    const callLevel = Number(callValue[0]);
+    const openingLevel = Number(opening.call[0]);
+    if (player === opening.player) {
+        if (openingLevel === 1 && (openingSuit === "hearts" || openingSuit === "spades")) {
+            if (response.call === "2NT") {
+                if (callValue === "3NT") return hcpRange(14, 17);
+                if (callSuit === openingSuit && callLevel === 4) return hcpRange(12, 13);
+            }
+            if (responseSuit === openingSuit && response.call === bidCall(2, openingSuit)) {
+                if (callSuit === openingSuit && callLevel === 3) return hcpRange(16, 18);
+                if (callSuit === openingSuit && callLevel === 4) return hcpRange(19, null);
+            }
+            if (response.call === "1NT" && callValue === "2NT") return hcpRange(18, 19);
+        }
+        if (openingLevel === 1 && (openingSuit === "clubs" || openingSuit === "diamonds")) {
+            if (response.call === "1NT") {
+                if (callValue === "2NT") return hcpRange(18, 19);
+                if (callValue === "1NT") return hcpRange(12, 14);
+            }
+            if (responseSuit === openingSuit && response.call === bidCall(2, openingSuit) &&
+                callValue === "3NT") {
+                return hcpRange(18, 19);
+            }
+        }
+    }
+    return null;
+};
+
+const publicHcpRangeForCall = (
+    previousBids: readonly ContractAuctionCall[],
+    entry: ContractAuctionCall,
+): AuctionHcpRange | null => {
+    if (previousBids.length === 0) return openingHcpRange(entry);
+
+    const teamBids = previousBids.filter((bid) => samePartnership(bid.player, entry.player));
+    if (teamBids.length === 0) return null;
+    const firstTeamBid = teamBids[0];
+    if (teamBids.length === 1 && firstTeamBid !== undefined &&
+        firstTeamBid.player !== entry.player) {
+        return responderHcpRange(firstTeamBid.call, entry.call);
+    }
+    return rebidHcpRange(teamBids, entry.player, entry.call);
+};
+
+const mergeHcpRange = (
+    current: AuctionHcpRange | null,
+    declared: AuctionHcpRange,
+): AuctionHcpRange | null => {
+    if (current === null) return declared;
+    const lowerBound = current.lowerBound === null
+        ? declared.lowerBound
+        : declared.lowerBound === null
+            ? current.lowerBound
+            : Math.max(current.lowerBound, declared.lowerBound);
+    const upperBound = current.upperBound === null
+        ? declared.upperBound
+        : declared.upperBound === null
+            ? current.upperBound
+            : Math.min(current.upperBound, declared.upperBound);
+    if (lowerBound !== null && upperBound !== null && lowerBound > upperBound) return null;
+    return hcpRange(lowerBound, upperBound);
+};
+
+type HcpThresholdTarget = "game" | "slam" | "grand-slam";
+type HcpThresholdMode = "invite" | "force";
+
+interface HcpThresholdDecision {
+    readonly target: HcpThresholdTarget;
+    readonly mode: HcpThresholdMode;
+    readonly threshold: number;
+}
+
+const combinedHcpRange = (
+    hand: Readonly<Record<Suit, readonly Rank[]>>,
+    player: Direction,
+    hcpRanges: Readonly<Record<Direction, AuctionHcpRange | null>>,
+): AuctionHcpRange | null => {
+    const partnerRange = hcpRanges[partnerOf(player)];
+    if (partnerRange === null) return null;
+    const ownPoints = highCardPoints(hand);
+    return hcpRange(
+        partnerRange.lowerBound === null ? null : ownPoints + partnerRange.lowerBound,
+        partnerRange.upperBound === null ? null : ownPoints + partnerRange.upperBound,
+    );
+};
+
+const hcpThresholdDecision = (range: AuctionHcpRange | null): HcpThresholdDecision | null => {
+    if (range === null) return null;
+    const lower = range.lowerBound;
+    const upper = range.upperBound;
+    if (lower !== null && lower >= 35) return { target: "grand-slam", mode: "force", threshold: 35 };
+    if (upper !== null && upper >= 35) return { target: "grand-slam", mode: "invite", threshold: 35 };
+    if (lower !== null && lower >= 29) return { target: "slam", mode: "force", threshold: 29 };
+    if (upper !== null && upper >= 29) return { target: "slam", mode: "invite", threshold: 29 };
+    if (lower !== null && lower >= 24) return { target: "game", mode: "force", threshold: 24 };
+    if (upper !== null && upper >= 24) return { target: "game", mode: "invite", threshold: 24 };
+    return null;
+};
+
 const createEmptyPartnershipState = (): AuctionPartnershipState => ({
     force: null,
     inquiry: null,
+});
+
+const createEmptyHcpRanges = (): Record<Direction, AuctionHcpRange | null> => ({
+    North: null,
+    East: null,
+    South: null,
+    West: null,
 });
 
 export const createAuctionState = (dealer: Direction): AuctionState => ({
@@ -388,6 +609,7 @@ export const createAuctionState = (dealer: Direction): AuctionState => ({
         NS: createEmptyPartnershipState(),
         EW: createEmptyPartnershipState(),
     },
+    hcpRanges: createEmptyHcpRanges(),
 });
 
 const deriveForceFromCall = (
@@ -565,6 +787,13 @@ export const advanceAuctionState = (
     };
     const calls = [...state.calls, recordedCall];
     const bids = contractCall === null ? state.bids : [...state.bids, contractCall];
+    const hcpRanges = { ...state.hcpRanges };
+    if (contractCall !== null) {
+        const declaredHcpRange = publicHcpRangeForCall(state.bids, contractCall);
+        if (declaredHcpRange !== null) {
+            hcpRanges[entry.player] = mergeHcpRange(hcpRanges[entry.player], declaredHcpRange);
+        }
+    }
     const partnerships: Record<AuctionPartnership, AuctionPartnershipState> = {
         NS: { ...state.partnerships.NS },
         EW: { ...state.partnerships.EW },
@@ -630,6 +859,7 @@ export const advanceAuctionState = (
             hasContract,
             status: isComplete ? "complete" : "active",
             partnerships,
+            hcpRanges,
         },
     };
 };
@@ -1620,7 +1850,7 @@ const responderRebidAfterOneNotrump = (
             );
         }
         if (points <= 9) return call("2NT", "Invite game after Stayman finds no major fit.");
-        if (points <= 15 && isBalanced(hand)) return call("3NT", "Choose notrump game after Stayman finds no major fit.");
+        if (points <= 15) return call("3NT", "Choose notrump game after Stayman finds no major fit.");
         return unsupported("The Stayman continuation is outside the supported invitational and game ranges.");
     }
 
@@ -1894,6 +2124,44 @@ const responderForcingConvention = (
     return null;
 };
 
+const agreedTrumpSuit = (
+    hand: Readonly<Record<Suit, readonly Rank[]>>,
+    auction: readonly PublicAuctionCall[],
+): Suit | null => {
+    const bids = auction.filter(
+        (entry): entry is PublicAuctionCall & { readonly call: ContractBid } => isBid(entry.call),
+    );
+    const agreements: Suit[] = [];
+
+    for (const suit of BID_SUITS) {
+        const callers = new Set(
+            bids
+                .filter((entry) => suitForCall(entry.call) === suit)
+                .map((entry) => entry.player),
+        );
+        if (callers.size >= 2) agreements.push(suit);
+    }
+
+    const jacobyAsk = bids.find(
+        (entry, index) =>
+            entry.call === "2NT" &&
+            index > 0 &&
+            (bids[index - 1]?.call === "1H" || bids[index - 1]?.call === "1S") &&
+            samePartnership(entry.player, bids[index - 1]?.player ?? entry.player) &&
+            (suitLength(hand, "hearts") >= 4 || suitLength(hand, "spades") >= 4),
+    );
+    if (jacobyAsk !== undefined) {
+        const opening = bids[bids.indexOf(jacobyAsk) - 1];
+        const suit = opening === undefined ? null : suitForCall(opening.call);
+        if (suit !== null) agreements.push(suit);
+    }
+
+    return agreements.find((suit) => suit === "spades") ??
+        agreements.find((suit) => suit === "hearts") ??
+        agreements[agreements.length - 1] ??
+        null;
+};
+
 const responderRebid = (
     hand: Readonly<Record<Suit, readonly Rank[]>>,
     openingCall: AuctionCallValue,
@@ -1901,44 +2169,6 @@ const responderRebid = (
     openerCall: AuctionCallValue,
     context?: AuctionContext,
 ): AuctionDecision => {
-    const agreedTrumpSuit = (
-        hand: Readonly<Record<Suit, readonly Rank[]>>,
-        auction: readonly PublicAuctionCall[],
-    ): Suit | null => {
-        const bids = auction.filter(
-            (entry): entry is PublicAuctionCall & { readonly call: ContractBid } => isBid(entry.call),
-        );
-        const agreements: Suit[] = [];
-
-        for (const suit of BID_SUITS) {
-            const callers = new Set(
-                bids
-                    .filter((entry) => suitForCall(entry.call) === suit)
-                    .map((entry) => entry.player),
-            );
-            if (callers.size >= 2) agreements.push(suit);
-        }
-
-        const jacobyAsk = bids.find(
-            (entry, index) =>
-                entry.call === "2NT" &&
-                index > 0 &&
-                (bids[index - 1]?.call === "1H" || bids[index - 1]?.call === "1S") &&
-                samePartnership(entry.player, bids[index - 1]?.player ?? entry.player) &&
-                (suitLength(hand, "hearts") >= 4 || suitLength(hand, "spades") >= 4),
-        );
-        if (jacobyAsk !== undefined) {
-            const opening = bids[bids.indexOf(jacobyAsk) - 1];
-            const suit = opening === undefined ? null : suitForCall(opening.call);
-            if (suit !== null) agreements.push(suit);
-        }
-
-        return agreements.find((suit) => suit === "spades") ??
-            agreements.find((suit) => suit === "hearts") ??
-            agreements[agreements.length - 1] ??
-            null;
-    };
-
     const countAces = (hand: Readonly<Record<Suit, readonly Rank[]>>): number =>
         SUITS.reduce((count, suit) => count + (hand[suit].includes("A") ? 1 : 0), 0);
 
@@ -2247,6 +2477,22 @@ const responderRebid = (
     ): AuctionDecision => {
         const latest = bids[bids.length - 1];
         if (latest === undefined) return suggestOpeningCall(hand);
+
+        const openingBid = bids[0];
+        const staymanBid = bids[1];
+        const staymanReply = bids[2];
+        if (
+            bids.length === 3 &&
+            openingBid?.call === "1NT" &&
+            staymanBid?.call === "2C" &&
+            staymanReply !== undefined &&
+            samePartnership(staymanBid.player, player) &&
+            !samePartnership(openingBid.player, staymanBid.player) &&
+            staymanReply.player === openingBid.player &&
+            (staymanReply.call === "2D" || staymanReply.call === "2H" || staymanReply.call === "2S")
+        ) {
+            return responderRebidAfterOneNotrump(hand, staymanBid.call, staymanReply.call);
+        }
 
         if (isGerberQuestion(bids)) return call(gerberAnswer(hand), "Answer the Roman Gerber ace inquiry.");
 
@@ -3842,6 +4088,170 @@ const suggestNextCallInState = (
             )
             .sort((left, right) => (bidOrder(left) ?? 0) - (bidOrder(right) ?? 0));
     };
+    const hcpThreshold = hcpThresholdDecision(combinedHcpRange(hand, player, state.hcpRanges));
+    const thresholdStrain = (): Suit | "no-trump" => {
+        const agreedSuit = agreedTrumpSuit(hand, auction);
+        if (agreedSuit !== null) return agreedSuit;
+
+        const partnerSuitCalls = context.bids
+            .filter((entry) => samePartnership(entry.player, player) && entry.player !== player)
+            .map((entry) => suitForCall(entry.call))
+            .filter((suit): suit is Suit => suit !== null);
+        const fitSuit = selectNaturalSuit(partnerSuitCalls.filter(
+            (suit) => suitLength(hand, suit) >=
+                (suit === "hearts" || suit === "spades" ? 3 : 4),
+        ));
+        if (fitSuit !== undefined) return fitSuit;
+        return "no-trump";
+    };
+    const thresholdCall = (value: AuctionCallValue, explanation: string): AuctionDecision | null =>
+        isBid(value) && isLegalCall(player, value, auction)
+            ? call(value, explanation, "inferred", "judgment")
+            : null;
+    const thresholdTargetCall = (threshold: HcpThresholdDecision): AuctionDecision | null => {
+        const strain = thresholdStrain();
+        const options = legalContracts();
+        const legal = (value: AuctionCallValue): value is ContractBid =>
+            isBid(value) && options.includes(value);
+        const gameCall = strain === "no-trump" ? "3NT" : gameCallForSuit(strain);
+        const slamCall = strain === "no-trump" ? "6NT" : bidCall(6, strain);
+        const grandSlamCall = strain === "no-trump" ? "7NT" : bidCall(7, strain);
+        const latest = context.latestBid;
+
+        if (threshold.target === "game") {
+            if (threshold.mode === "invite") {
+                if (strain === "no-trump" && legal("2NT")) {
+                    return thresholdCall("2NT", "Invite game because the partnership's HCP upper bound reaches 24.");
+                }
+                if (strain !== "no-trump") {
+                    const invitation = bidCall(3, strain);
+                    if (legal(invitation)) {
+                        return thresholdCall(invitation, `Invite game in ${strain} because the partnership's HCP upper bound reaches 24.`);
+                    }
+                }
+            }
+            if (legal(gameCall)) {
+                return thresholdCall(gameCall, `Force to game because the partnership's HCP lower bound reaches 24.`);
+            }
+            const legalGame = options.find((candidate) => isGameContract(candidate));
+            return legalGame === undefined
+                ? null
+                : thresholdCall(legalGame, "Continue toward game because the partnership's HCP lower bound reaches 24.");
+        }
+
+        if (threshold.target === "slam") {
+            const answeringQuantitativeSlamInvite = latest?.call === "4NT" &&
+                samePartnership(latest.player, player) && latest.player !== player &&
+                agreedTrumpSuit(hand, auction) === null;
+            if (answeringQuantitativeSlamInvite && threshold.mode === "force") {
+                return legal(slamCall)
+                    ? thresholdCall(slamCall, "Commit to slam because the partnership's HCP lower bound reaches 29.")
+                    : null;
+            }
+            if (legal("4NT")) {
+                return thresholdCall(
+                    "4NT",
+                    `${threshold.mode === "force" ? "Continue the slam force" : "Invite slam"} because the partnership's HCP ${threshold.mode === "force" ? "lower" : "upper"} bound reaches 29.`,
+                );
+            }
+            return threshold.mode === "force" && legal(slamCall)
+                ? thresholdCall(slamCall, "Commit to slam because the partnership's HCP lower bound reaches 29.")
+                : null;
+        }
+
+        const answeringGrandSlamInvite = latest?.call === "5NT" &&
+            samePartnership(latest.player, player) && latest.player !== player;
+        if (answeringGrandSlamInvite && threshold.mode === "force") {
+            return legal(grandSlamCall)
+                ? thresholdCall(grandSlamCall, "Commit to grand slam because the partnership's HCP lower bound reaches 35.")
+                : null;
+        }
+        if (legal("5NT")) {
+            return thresholdCall(
+                "5NT",
+                `${threshold.mode === "force" ? "Continue the grand-slam force" : "Invite grand slam"} because the partnership's HCP ${threshold.mode === "force" ? "lower" : "upper"} bound reaches 35.`,
+            );
+        }
+        return threshold.mode === "force" && legal(grandSlamCall)
+            ? thresholdCall(grandSlamCall, "Commit to grand slam because the partnership's HCP lower bound reaches 35.")
+            : null;
+    };
+    const applyHcpThreshold = (candidate: AuctionDecision): AuctionDecision | null => {
+        if (hcpThreshold === null || context.obligation.kind === "answer") return null;
+
+        const candidateCall = candidate.kind === "call" ? candidate.call : undefined;
+        if (candidateCall !== undefined && isBid(candidateCall)) {
+            const candidateBid: ContractAuctionCall = { player, call: candidateCall };
+            if (deriveInquiryKind(state, candidateBid) !== null ||
+                deriveForceFromCall(state, candidateBid)?.kind === "game") {
+                return null;
+            }
+        }
+        if (candidateCall === "X" || candidateCall === "XX") return null;
+
+        if (candidateCall !== undefined && candidateCall !== "P" &&
+            isBid(candidateCall) && !isGameContract(candidateCall)) {
+            const invitationStrain = thresholdStrain();
+            const isGameInvitation = hcpThreshold.target === "game" &&
+                hcpThreshold.mode === "invite" &&
+                (invitationStrain === "no-trump"
+                    ? candidateCall === "2NT"
+                    : candidateCall === bidCall(3, invitationStrain));
+            const gameFit = hcpThreshold.target === "game" &&
+                invitationStrain !== "no-trump";
+            if (!isGameInvitation && !gameFit) {
+                return null;
+            }
+        }
+
+        const partnershipRange = combinedHcpRange(hand, player, state.hcpRanges);
+        if (hcpThreshold.mode === "invite" && partnershipRange !== null) {
+            const latest = context.latestBid;
+            const partnerMadeLatestBid = latest !== undefined &&
+                samePartnership(latest.player, player) && latest.player !== player;
+            const answeringInvitation =
+                hcpThreshold.target === "game" && partnerMadeLatestBid && latest?.call === "2NT" ||
+                hcpThreshold.target === "slam" && partnerMadeLatestBid && latest?.call === "4NT" &&
+                    agreedTrumpSuit(hand, auction) === null ||
+                hcpThreshold.target === "grand-slam" && partnerMadeLatestBid && latest?.call === "5NT";
+            if (answeringInvitation && (partnershipRange.lowerBound ?? -1) < hcpThreshold.threshold) {
+                return null;
+            }
+        }
+
+        const currentBid = candidateCall !== undefined && isBid(candidateCall)
+            ? candidateCall
+            : context.latestBid?.call;
+        const targetReached = currentBid !== undefined && isBid(currentBid) &&
+            (hcpThreshold.target === "game" && isGameContract(currentBid) ||
+                hcpThreshold.target === "slam" && Number(currentBid[0]) >= 6 ||
+                hcpThreshold.target === "grand-slam" && Number(currentBid[0]) >= 7);
+        if (targetReached) return null;
+
+        if (hcpThreshold.target === "game") {
+            if (hcpThreshold.mode === "invite" && candidateCall !== "P" && candidate.kind === "call") {
+                const strain = thresholdStrain();
+                if (strain === "no-trump" && candidateCall === "2NT") return null;
+                if (strain !== "no-trump" && candidateCall === bidCall(3, strain)) return null;
+            }
+        }
+
+        if (hcpThreshold.target === "slam" && hcpThreshold.mode === "invite" &&
+            candidateCall !== undefined && candidateCall !== "P" && candidate.kind === "call" &&
+            !isGameContract(candidateCall)) return null;
+
+        if (candidateCall !== undefined && candidateCall !== "P" &&
+            hcpThreshold.mode === "force" && candidate.kind === "call") {
+            const candidateAtTarget = isBid(candidateCall) &&
+                (hcpThreshold.target === "game" && isGameContract(candidateCall) ||
+                    hcpThreshold.target === "slam" && Number(candidateCall[0]) >= 6 ||
+                    hcpThreshold.target === "grand-slam" && Number(candidateCall[0]) >= 7);
+            if (candidateAtTarget) return null;
+        }
+
+        return thresholdTargetCall(hcpThreshold);
+    };
+
     const fallbackDecision = (cause: string): AuctionDecision => {
         const points = highCardPoints(hand);
         const options = legalContracts();
@@ -4102,7 +4512,7 @@ const suggestNextCallInState = (
             if (candidate.kind === "call" &&
                 isLegalCall(player, candidate.call, auction) &&
                 (candidate.call !== "P" || !context.obligation.mustContinue)) {
-                return candidate;
+                return applyHcpThreshold(candidate) ?? candidate;
             }
             unresolved ??= candidate;
         }
@@ -4110,7 +4520,8 @@ const suggestNextCallInState = (
     const cause = unresolved?.kind === "call"
         ? `The usual continuation was not legal or did not satisfy the auction obligation (${unresolved.call}).`
         : unresolved?.message ?? "No exact handbook continuation applies.";
-    return fallbackDecision(cause);
+    const fallback = fallbackDecision(cause);
+    return applyHcpThreshold(fallback) ?? fallback;
 };
 
 const isAuctionState = (

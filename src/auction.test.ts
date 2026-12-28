@@ -681,11 +681,12 @@ describe("auction generation", () => {
         const result = generateAuction(deal(), "North");
         expect(result.status).toBe("complete");
         expect(result.calls.map(({ call }) => call)).toEqual([
-            "P", "P", "P", "1D", "P", "1S", "P", "1NT", "P", "P", "P",
+            "P", "P", "P", "1D", "P", "1S", "P", "1NT", "P",
+            "2NT", "P", "3NT", "P", "P", "P",
         ]);
     });
 
-    it("continues Ogust after the opponents pass and selects the major game", () => {
+    it("continues Ogust and explores slam when the HCP upper bound reaches 29", () => {
         const hands = createEmptyHands();
         const notations = {
             North: "Q4.AJT986.Q73.32",
@@ -705,7 +706,7 @@ describe("auction generation", () => {
             "West:P",
             "North:3H",
             "East:P",
-            "South:4H",
+            "South:4NT",
             "West:P",
             "North:P",
             "East:P",
@@ -728,6 +729,134 @@ describe("auction generation", () => {
         expect(result.contract).not.toBeNull();
         expect(result.calls.map(({ player, call }) => `${player}:${call}`)).toContain("North:2S");
         expect(result.calls.some(({ confidence }) => confidence === "judgment")).toBe(true);
+    });
+
+    it("reaches 3NT after Stayman finds no fit with an unbalanced ten-point responder", () => {
+        const hands = createEmptyHands();
+        const notations = {
+            North: "J42.KT87.98642.T",
+            East: "9863.54.AK.QJ854",
+            South: "K75.A63.T73.K963",
+            West: "AQT.QJ92.QJ5.A72",
+        };
+        for (const seat of DIRECTIONS) hands[seat] = hand(notations[seat]);
+
+        const result = generateAuction(hands, "North");
+
+        expect(result.status).toBe("complete");
+        expect(result.calls.map(({ player, call }) => `${player}:${call}`)).toContain("East:3NT");
+        expect(result.contract).toEqual({
+            level: 3,
+            strain: "no-trump",
+            declarer: "West",
+            doubling: "undoubled",
+        });
+    });
+
+    it("applies the 24, 29, and 35 HCP thresholds across notrump auctions", () => {
+        const cases = [
+            {
+                hand: "KQJ2.JT3.432.432",
+                player: "South" as const,
+                auction: [
+                    { player: "North" as const, call: "1NT" as const },
+                    { player: "East" as const, call: "P" as const },
+                ],
+                call: "2NT",
+            },
+            {
+                hand: "K72.J654.T65.987",
+                player: "South" as const,
+                auction: [
+                    { player: "North" as const, call: "2NT" as const },
+                    { player: "East" as const, call: "P" as const },
+                ],
+                call: "3NT",
+            },
+            {
+                hand: "AK2.KQ2.432.5432",
+                player: "South" as const,
+                auction: [
+                    { player: "North" as const, call: "1NT" as const },
+                    { player: "East" as const, call: "P" as const },
+                ],
+                call: "4NT",
+            },
+            {
+                hand: "KQ3.JT3.K432.432",
+                player: "South" as const,
+                auction: [
+                    { player: "North" as const, call: "2NT" as const },
+                    { player: "East" as const, call: "P" as const },
+                ],
+                call: "4NT",
+            },
+            {
+                hand: "AKQ.AKQ.5432.876",
+                player: "South" as const,
+                auction: [
+                    { player: "North" as const, call: "1NT" as const },
+                    { player: "East" as const, call: "P" as const },
+                ],
+                call: "5NT",
+            },
+            {
+                hand: "AKQ.KQ2.J32.5432",
+                player: "South" as const,
+                auction: [
+                    { player: "North" as const, call: "2NT" as const },
+                    { player: "East" as const, call: "P" as const },
+                ],
+                call: "5NT",
+            },
+        ] as const;
+
+        for (const testCase of cases) {
+            expect(suggestNextCall(
+                hand(testCase.hand),
+                testCase.player,
+                testCase.auction,
+            )).toMatchObject({
+                kind: "call",
+                call: testCase.call,
+                confidence: "judgment",
+            });
+        }
+    });
+
+    it("allows partner to decline a game invitation below the forcing threshold", () => {
+        expect(suggestNextCall(
+            hand("KQJ2.KQ2.A32.432"),
+            "North",
+            [
+                { player: "North", call: "1NT" },
+                { player: "East", call: "P" },
+                { player: "South", call: "2NT" },
+                { player: "West", call: "P" },
+            ],
+        )).toMatchObject({
+            kind: "call",
+            call: "P",
+        });
+    });
+
+    it("applies the HCP threshold after reaching game in a major-suit auction", () => {
+        expect(suggestNextCall(
+            hand("AK3.KQ32.5432.43"),
+            "South",
+            [
+                { player: "North", call: "1S" },
+                { player: "East", call: "P" },
+                { player: "South", call: "2S" },
+                { player: "West", call: "P" },
+                { player: "North", call: "4S" },
+                { player: "East", call: "P" },
+            ],
+        )).toMatchObject({
+            kind: "call",
+            call: "4NT",
+            confidence: "judgment",
+        });
     });
 
     it("completes legal auctions across seeded deals and all dealer positions", () => {

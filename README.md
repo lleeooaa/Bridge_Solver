@@ -31,6 +31,12 @@ at least 4 more HCP in that suit overrides the rank preference; that exception i
 **Inferred**. Competitive natural suit responses exclude suits already bid by opponents, with
 cue-bids handled as separate actions.
 
+The shared HCP threshold layer combines the current bidder's HCP with partner's public range to
+guide continued game, slam, or grand-slam exploration at the most advanced applicable 24/29/35-point
+line. At that line, a lower-bound crossing forces while an upper-bound-only crossing invites. The
+engine does not invent HCP ranges for calls whose meanings are unknown; useful natural descriptions
+and active convention responses may be completed before the threshold continuation.
+
 This is not an exhaustive bidding-system interpreter: less common continuations, unresolved
 hand-shape ties, and defenses that depend on an opponent's undisclosed agreements may be reported
 as unsupported or ambiguous rather than guessed. Vulnerability is retained as board context but
