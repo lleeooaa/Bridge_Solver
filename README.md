@@ -37,10 +37,13 @@ at least 4 more HCP in that suit overrides the rank preference; that exception i
 cue-bids handled as separate actions.
 
 The shared HCP threshold layer combines the current bidder's HCP with partner's public range to
-guide continued game, slam, or grand-slam exploration at the most advanced applicable 24/29/35-point
-line. At that line, a lower-bound crossing forces while an upper-bound-only crossing invites. The
-engine does not invent HCP ranges for calls whose meanings are unknown; useful natural descriptions
-and active convention responses may be completed before the threshold continuation.
+guide continued game, slam, or grand-slam exploration. Invitations require both range bounds:
+game at lower 22 / upper 24, slam at lower 28 / upper 30, and grand slam at lower 33 / upper 35
+HCP. The force thresholds are 24, 30, and 35. With an agreed trump suit, the engine shows
+available control cues before asking for key cards, and an invitation-only RKCB ask waits until
+both partners have shown control. Without an agreed suit, 4NT remains a quantitative invitation.
+The engine does not invent HCP ranges for calls whose meanings are unknown; useful natural
+descriptions and active convention responses may be completed before the threshold continuation.
 
 This is not an exhaustive bidding-system interpreter: less common continuations, unresolved
 hand-shape ties, and defenses that depend on an opponent's undisclosed agreements may be reported

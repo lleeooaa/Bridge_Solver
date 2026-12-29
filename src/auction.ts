@@ -586,11 +586,17 @@ const hcpThresholdDecision = (range: AuctionHcpRange | null): HcpThresholdDecisi
     const lower = range.lowerBound;
     const upper = range.upperBound;
     if (lower !== null && lower >= 35) return { target: "grand-slam", mode: "force", threshold: 35 };
-    if (upper !== null && upper >= 35) return { target: "grand-slam", mode: "invite", threshold: 35 };
-    if (lower !== null && lower >= 29) return { target: "slam", mode: "force", threshold: 29 };
-    if (upper !== null && upper >= 29) return { target: "slam", mode: "invite", threshold: 29 };
+    if (lower !== null && lower >= 33 && upper !== null && upper >= 35) {
+        return { target: "grand-slam", mode: "invite", threshold: 35 };
+    }
+    if (lower !== null && lower >= 30) return { target: "slam", mode: "force", threshold: 30 };
+    if (lower !== null && lower >= 28 && upper !== null && upper >= 30) {
+        return { target: "slam", mode: "invite", threshold: 30 };
+    }
     if (lower !== null && lower >= 24) return { target: "game", mode: "force", threshold: 24 };
-    if (upper !== null && upper >= 24) return { target: "game", mode: "invite", threshold: 24 };
+    if (lower !== null && lower >= 22 && upper !== null && upper >= 24) {
+        return { target: "game", mode: "invite", threshold: 24 };
+    }
     return null;
 };
 
@@ -757,7 +763,8 @@ const deriveInquiryKind = (
             (lastTeamBid.call === "4S" && previousTeamBid.call === "4H"));
     const isKeycardInquiry = source.call === "4NT" && (hasAgreedSuit || completedTexasTransfer);
     const recentTeamBids = teamBids.slice(-3);
-    const isFourthSuitInquiry = suitForCall(source.call) !== null &&
+    const isFourthSuitInquiry = !isGameContract(source.call) &&
+        suitForCall(source.call) !== null &&
         recentTeamBids.length === 3 &&
         new Set(recentTeamBids.map((entry) => suitForCall(entry.call)).filter(
             (suit): suit is Suit => suit !== null,
@@ -2168,6 +2175,7 @@ const responderForcingConvention = (
 
 const agreedTrumpSuit = (
     hand: Readonly<Record<Suit, readonly Rank[]>>,
+    player: Direction,
     auction: readonly PublicAuctionCall[],
 ): Suit | null => {
     const bids = auction.filter(
@@ -2178,15 +2186,18 @@ const agreedTrumpSuit = (
     for (const suit of BID_SUITS) {
         const callers = new Set(
             bids
-                .filter((entry) => suitForCall(entry.call) === suit)
+                .filter((entry) => samePartnership(entry.player, player) && suitForCall(entry.call) === suit)
                 .map((entry) => entry.player),
         );
-        if (callers.size >= 2) agreements.push(suit);
+        if (callers.has(player) && callers.has(partnerOf(player))) {
+            agreements.push(suit);
+        }
     }
 
     const jacobyAsk = bids.find(
         (entry, index) =>
             entry.call === "2NT" &&
+            samePartnership(entry.player, player) &&
             index > 0 &&
             (bids[index - 1]?.call === "1H" || bids[index - 1]?.call === "1S") &&
             samePartnership(entry.player, bids[index - 1]?.player ?? entry.player) &&
@@ -2202,6 +2213,74 @@ const agreedTrumpSuit = (
         agreements.find((suit) => suit === "hearts") ??
         agreements[agreements.length - 1] ??
         null;
+};
+
+const controlsSuit = (
+    hand: Readonly<Record<Suit, readonly Rank[]>>,
+    suit: Suit,
+): { readonly first: boolean; readonly second: boolean } => {
+    const ranks = new Set(hand[suit]);
+    return {
+        first: ranks.has("A") || hand[suit].length === 0,
+        second: ranks.has("K") || hand[suit].length === 1,
+    };
+};
+
+const chooseCueBid = (
+    hand: Readonly<Record<Suit, readonly Rank[]>>,
+    player: Direction,
+    auction: readonly PublicAuctionCall[],
+    trump: Suit,
+    minimumPoints = 16,
+): AuctionDecision | null => {
+    if (highCardPoints(hand) < minimumPoints) return null;
+    const sameSideBids = auction.filter(
+        (entry) => isBid(entry.call) && samePartnership(entry.player, player),
+    );
+    const cueBids = new Set(
+        sameSideBids
+            .filter((entry) => {
+                const suit = suitForCall(entry.call);
+                return suit !== null && suit !== trump && Number(entry.call[0]) >= 3;
+            })
+            .map((entry) => suitForCall(entry.call))
+            .filter((suit): suit is Suit => suit !== null),
+    );
+    const alreadyCalled = new Set(
+        sameSideBids
+            .map((entry) => suitForCall(entry.call))
+            .filter((suit): suit is Suit => suit !== null),
+    );
+    const lastBid = lastContractBid(auction);
+    if (lastBid === undefined) return null;
+
+    const controlledUnbidSuits = BID_SUITS.filter((suit) => {
+        if (suit === trump || cueBids.has(suit) || alreadyCalled.has(suit)) return false;
+        return controlsSuit(hand, suit).first;
+    });
+    const firstControl = controlledUnbidSuits[0];
+    if (firstControl !== undefined) {
+        const cue = minimumLegalBid(firstControl, lastBid.call, 3);
+        const gameOrder = bidOrder(gameCallForSuit(trump));
+        if (cue !== null && bidOrder(cue) !== null && gameOrder !== null &&
+            (bidOrder(cue) ?? 0) <= gameOrder) {
+            return call(cue, `Show first-round control in ${firstControl} with slam interest.`);
+        }
+    }
+
+    const secondControlSuit = BID_SUITS.find((suit) => {
+        if (suit === trump || cueBids.has(suit) || alreadyCalled.has(suit)) return false;
+        return controlsSuit(hand, suit).second;
+    });
+    if (secondControlSuit !== undefined) {
+        const cue = minimumLegalBid(secondControlSuit, lastBid.call, 3);
+        const gameOrder = bidOrder(gameCallForSuit(trump));
+        if (cue !== null && bidOrder(cue) !== null && gameOrder !== null &&
+            (bidOrder(cue) ?? 0) <= gameOrder) {
+            return call(cue, `Show second-round control in ${secondControlSuit} after partner's cue-bid.`);
+        }
+    }
+    return null;
 };
 
 const responderRebid = (
@@ -2443,74 +2522,6 @@ const responderRebid = (
         return named.size === 3 && !named.has(fourth);
     };
 
-    const controlsSuit = (
-        hand: Readonly<Record<Suit, readonly Rank[]>>,
-        suit: Suit,
-    ): { readonly first: boolean; readonly second: boolean } => {
-        const ranks = new Set(hand[suit]);
-        return {
-            first: ranks.has("A") || hand[suit].length === 0,
-            second: ranks.has("K") || hand[suit].length === 1,
-        };
-    };
-
-    const chooseCueBid = (
-        hand: Readonly<Record<Suit, readonly Rank[]>>,
-        player: Direction,
-        auction: readonly PublicAuctionCall[],
-        trump: Suit,
-    ): AuctionDecision | null => {
-        if (highCardPoints(hand) < 16) return null;
-        const sameSideBids = auction.filter(
-            (entry) => isBid(entry.call) && samePartnership(entry.player, player),
-        );
-        const cueBids = new Set(
-            sameSideBids
-                .filter((entry) => {
-                    const suit = suitForCall(entry.call);
-                    return suit !== null && suit !== trump && Number(entry.call[0]) >= 3;
-                })
-                .map((entry) => suitForCall(entry.call))
-                .filter((suit): suit is Suit => suit !== null),
-        );
-        const alreadyCalled = new Set(
-            sameSideBids
-                .map((entry) => suitForCall(entry.call))
-                .filter((suit): suit is Suit => suit !== null),
-        );
-        const lastBid = lastContractBid(auction);
-        if (lastBid === undefined) return null;
-
-        const controlledUnbidSuits = BID_SUITS.filter((suit) => {
-            if (suit === trump || cueBids.has(suit) || alreadyCalled.has(suit)) return false;
-            const controls = controlsSuit(hand, suit);
-            return controls.first;
-        });
-        const firstControl = controlledUnbidSuits[0];
-        if (firstControl !== undefined) {
-            const cue = minimumLegalBid(firstControl, lastBid.call, 3);
-            const gameOrder = bidOrder(gameCallFor(trump));
-            if (cue !== null && bidOrder(cue) !== null && gameOrder !== null &&
-                (bidOrder(cue) ?? 0) <= gameOrder) {
-                return call(cue, `Show first-round control in ${firstControl} with slam interest.`);
-            }
-        }
-
-        const secondControlSuit = BID_SUITS.find((suit) => {
-            if (suit === trump || cueBids.has(suit) || alreadyCalled.has(suit)) return false;
-            return controlsSuit(hand, suit).second;
-        });
-        if (secondControlSuit !== undefined) {
-            const cue = minimumLegalBid(secondControlSuit, lastBid.call, 3);
-            const gameOrder = bidOrder(gameCallFor(trump));
-            if (cue !== null && bidOrder(cue) !== null && gameOrder !== null &&
-                (bidOrder(cue) ?? 0) <= gameOrder) {
-                return call(cue, `Show second-round control in ${secondControlSuit} after partner's cue-bid.`);
-            }
-        }
-        return null;
-    };
-
     const continueUncontestedAuction = (
         hand: Readonly<Record<Suit, readonly Rank[]>>,
         player: Direction,
@@ -2538,7 +2549,7 @@ const responderRebid = (
 
         if (isGerberQuestion(bids)) return call(gerberAnswer(hand), "Answer the Roman Gerber ace inquiry.");
 
-        const agreedTrump = agreedTrumpSuit(hand, auction);
+        const agreedTrump = agreedTrumpSuit(hand, player, auction);
         const lastNonPass = lastNonPassCall(auction);
         if (lastNonPass?.call === "4NT") {
             if (agreedTrump !== null) {
@@ -2912,6 +2923,9 @@ const responderRebid = (
         opposingBid: ContractBid,
     ): AuctionDecision => {
         if (opposingBid === "1NT") return directOvercallAgainstOneNotrump(hand);
+        if (suitForCall(opposingBid) === null) {
+            return call("P", "Pass the opposing notrump or artificial call without an implemented defense.");
+        }
         return directOvercallAgainstOneSuit(hand, opposingBid);
     };
 
@@ -3986,7 +4000,7 @@ const responderRebid = (
             (lastAction.call === "X" || isBid(lastAction.call))) {
             const precedingBid = lastContractBid(auction.slice(0, lastActionIndex));
             if (precedingBid?.call === "4NT" && samePartnership(precedingBid.player, player)) {
-                const trump = agreedTrumpSuit(hand, auction);
+                const trump = agreedTrumpSuit(hand, player, auction);
                 if (trump === null) {
                     return unsupported("RKCB interference cannot be answered because the agreed trump suit is unknown.");
                 }
@@ -4061,7 +4075,7 @@ const responderRebid = (
             const cueBid = lastActionIndex < 0
                 ? undefined
                 : lastContractBid(auction.slice(0, lastActionIndex));
-            const trump = agreedTrumpSuit(hand, auction);
+            const trump = agreedTrumpSuit(hand, player, auction);
             const cueSuit = cueBid === undefined ? null : suitForCall(cueBid.call);
             if (cueBid !== undefined && samePartnership(cueBid.player, player) &&
                 cueSuit !== null && cueSuit !== trump && trump !== null) {
@@ -4365,7 +4379,7 @@ const suggestNextCallInState = (
     };
     const hcpThreshold = hcpThresholdDecision(combinedHcpRange(hand, player, state.hcpRanges));
     const thresholdStrain = (): Suit | "no-trump" => {
-        const agreedSuit = agreedTrumpSuit(hand, auction);
+        const agreedSuit = agreedTrumpSuit(hand, player, auction);
         if (agreedSuit !== null) return agreedSuit;
 
         const partnerSuitCalls = context.bids
@@ -4392,6 +4406,7 @@ const suggestNextCallInState = (
         const slamCall = strain === "no-trump" ? "6NT" : bidCall(6, strain);
         const grandSlamCall = strain === "no-trump" ? "7NT" : bidCall(7, strain);
         const latest = context.latestBid;
+        const agreedTrump = agreedTrumpSuit(hand, player, auction);
 
         if (threshold.target === "game") {
             if (threshold.mode === "invite") {
@@ -4417,20 +4432,49 @@ const suggestNextCallInState = (
         if (threshold.target === "slam") {
             const answeringQuantitativeSlamInvite = latest?.call === "4NT" &&
                 samePartnership(latest.player, player) && latest.player !== player &&
-                agreedTrumpSuit(hand, auction) === null;
+                agreedTrump === null;
             if (answeringQuantitativeSlamInvite && threshold.mode === "force") {
                 return legal(slamCall)
-                    ? thresholdCall(slamCall, "Commit to slam because the partnership's HCP lower bound reaches 29.")
+                    ? thresholdCall(slamCall, "Commit to slam because the partnership's HCP lower bound reaches 30.")
                     : null;
             }
+
+            if (agreedTrump !== null) {
+                const controlCue = chooseCueBid(hand, player, auction, agreedTrump, 0);
+                if (controlCue?.kind === "call" && isBid(controlCue.call)) {
+                    const controlSuit = suitForCall(controlCue.call);
+                    return thresholdCall(
+                        controlCue.call,
+                        `Show control in ${controlSuit ?? "a side suit"} before asking for key cards in the agreed ${agreedTrump} fit.`,
+                    );
+                }
+
+                const cueBidders = new Set(
+                    auction
+                        .filter((entry) => {
+                            if (!isBid(entry.call) || !samePartnership(entry.player, player)) return false;
+                            const suit = suitForCall(entry.call);
+                            return suit !== null && suit !== agreedTrump && Number(entry.call[0]) >= 3;
+                        })
+                        .map((entry) => entry.player),
+                );
+                const bothPartnersShowedControl =
+                    cueBidders.has(player) && cueBidders.has(partnerOf(player));
+                if (threshold.mode === "invite" && !bothPartnersShowedControl) return null;
+            }
+
             if (legal("4NT")) {
+                const bound = threshold.mode === "force" ? "lower" : "upper";
+                const action = agreedTrump === null
+                    ? threshold.mode === "force" ? "Continue the quantitative slam force" : "Invite slam quantitatively"
+                    : "Ask for key cards after the control-bid progression";
                 return thresholdCall(
                     "4NT",
-                    `${threshold.mode === "force" ? "Continue the slam force" : "Invite slam"} because the partnership's HCP ${threshold.mode === "force" ? "lower" : "upper"} bound reaches 29.`,
+                    `${action} because the partnership's HCP ${bound} bound reaches 30.`,
                 );
             }
             return threshold.mode === "force" && legal(slamCall)
-                ? thresholdCall(slamCall, "Commit to slam because the partnership's HCP lower bound reaches 29.")
+                ? thresholdCall(slamCall, "Commit to slam because the partnership's HCP lower bound reaches 30.")
                 : null;
         }
 
@@ -4487,7 +4531,7 @@ const suggestNextCallInState = (
             const answeringInvitation =
                 hcpThreshold.target === "game" && partnerMadeLatestBid && latest?.call === "2NT" ||
                 hcpThreshold.target === "slam" && partnerMadeLatestBid && latest?.call === "4NT" &&
-                    agreedTrumpSuit(hand, auction) === null ||
+                    agreedTrumpSuit(hand, player, auction) === null ||
                 hcpThreshold.target === "grand-slam" && partnerMadeLatestBid && latest?.call === "5NT";
             if (answeringInvitation && (partnershipRange.lowerBound ?? -1) < hcpThreshold.threshold) {
                 return null;

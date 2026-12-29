@@ -791,11 +791,11 @@ describe("auction generation", () => {
         expect(result.status).toBe("complete");
         expect(result.calls.map(({ call }) => call)).toEqual([
             "P", "P", "P", "1D", "P", "1S", "P", "1NT", "P",
-            "2NT", "P", "3NT", "P", "P", "P",
+            "P", "P",
         ]);
     });
 
-    it("continues Ogust and explores slam when the HCP upper bound reaches 29", () => {
+    it("does not turn a game-force range into a slam invitation through Ogust", () => {
         const hands = createEmptyHands();
         const notations = {
             North: "Q4.AJT986.Q73.32",
@@ -808,18 +808,9 @@ describe("auction generation", () => {
         const result = generateAuction(hands, "North");
 
         expect(result.status).toBe("complete");
-        expect(result.calls.map(({ player, call }) => `${player}:${call}`)).toEqual([
-            "North:2H",
-            "East:P",
-            "South:2NT",
-            "West:P",
-            "North:3H",
-            "East:P",
-            "South:4NT",
-            "West:P",
-            "North:P",
-            "East:P",
-        ]);
+        const calls = result.calls.map(({ player, call }) => `${player}:${call}`);
+        expect(calls).toContain("South:4H");
+        expect(calls).not.toContain("South:4NT");
     });
 
     it("completes the Stayman example with a natural spade description", () => {
@@ -862,7 +853,7 @@ describe("auction generation", () => {
         });
     });
 
-    it("applies the 24, 29, and 35 HCP thresholds across notrump auctions", () => {
+    it("applies the paired 24, 30, and 35 HCP bands across notrump auctions", () => {
         const cases = [
             {
                 hand: "KQJ2.JT3.432.432",
@@ -874,6 +865,15 @@ describe("auction generation", () => {
                 call: "2NT",
             },
             {
+                hand: "Q32.432.432.432",
+                player: "South" as const,
+                auction: [
+                    { player: "North" as const, call: "2NT" as const },
+                    { player: "East" as const, call: "P" as const },
+                ],
+                call: "P",
+            },
+            {
                 hand: "K72.J654.T65.987",
                 player: "South" as const,
                 auction: [
@@ -883,7 +883,34 @@ describe("auction generation", () => {
                 call: "3NT",
             },
             {
+                hand: "KQ2.J32.Q32.432",
+                player: "South" as const,
+                auction: [
+                    { player: "North" as const, call: "2NT" as const },
+                    { player: "East" as const, call: "P" as const },
+                ],
+                call: "3NT",
+            },
+            {
                 hand: "AK2.KQ2.432.5432",
+                player: "South" as const,
+                auction: [
+                    { player: "North" as const, call: "1NT" as const },
+                    { player: "East" as const, call: "P" as const },
+                ],
+                call: "3NT",
+            },
+            {
+                hand: "AK2.KQ2.432.J432",
+                player: "South" as const,
+                auction: [
+                    { player: "North" as const, call: "1NT" as const },
+                    { player: "East" as const, call: "P" as const },
+                ],
+                call: "4NT",
+            },
+            {
+                hand: "AKJ.KQ2.Q32.5432",
                 player: "South" as const,
                 auction: [
                     { player: "North" as const, call: "1NT" as const },
@@ -918,6 +945,15 @@ describe("auction generation", () => {
                 ],
                 call: "5NT",
             },
+            {
+                hand: "AKJ.KQ2.Q32.5432",
+                player: "South" as const,
+                auction: [
+                    { player: "North" as const, call: "2NT" as const },
+                    { player: "East" as const, call: "P" as const },
+                ],
+                call: "5NT",
+            },
         ] as const;
 
         for (const testCase of cases) {
@@ -928,7 +964,6 @@ describe("auction generation", () => {
             )).toMatchObject({
                 kind: "call",
                 call: testCase.call,
-                confidence: "judgment",
             });
         }
     });
@@ -949,22 +984,105 @@ describe("auction generation", () => {
         });
     });
 
-    it("applies the HCP threshold after reaching game in a major-suit auction", () => {
+    it("chooses game without asking for key cards when the HCP range is 25-27", () => {
         expect(suggestNextCall(
-            hand("AK3.KQ32.5432.43"),
+            hand("J942.JT5.86.AK85"),
             "South",
             [
                 { player: "North", call: "1S" },
                 { player: "East", call: "P" },
                 { player: "South", call: "2S" },
                 { player: "West", call: "P" },
-                { player: "North", call: "4S" },
+                { player: "North", call: "3S" },
                 { player: "East", call: "P" },
             ],
         )).toMatchObject({
             kind: "call",
+            call: "4S",
+        });
+    });
+
+    it("does not invite slam from a 21-30 HCP range after a spade fit is agreed", () => {
+        expect(suggestNextCall(
+            hand("J942.JT5.86.AK85"),
+            "West",
+            [
+                { player: "North", call: "P" },
+                { player: "East", call: "1C" },
+                { player: "South", call: "P" },
+                { player: "West", call: "1S" },
+                { player: "North", call: "P" },
+                { player: "East", call: "2S" },
+                { player: "South", call: "P" },
+            ],
+        )).toMatchObject({
+            kind: "call",
+            call: "P",
+        });
+    });
+
+    it("shows controls before asking for key cards in an agreed-suit slam invitation", () => {
+        const responderHand = hand("AKJ32.AQ4.K2.543");
+        const auctionBeforeResponderCue = [
+            { player: "North" as const, call: "1S" as const },
+            { player: "East" as const, call: "P" as const },
+            { player: "South" as const, call: "2NT" as const },
+            { player: "West" as const, call: "P" as const },
+            { player: "North" as const, call: "3C" as const },
+            { player: "East" as const, call: "P" as const },
+        ];
+
+        expect(suggestNextCall(
+            responderHand,
+            "South",
+            auctionBeforeResponderCue,
+        )).toMatchObject({
+            kind: "call",
+            call: "3H",
+        });
+
+        expect(suggestNextCall(
+            hand("AKJ32.QJ2.AJ3.A5"),
+            "North",
+            [
+                ...auctionBeforeResponderCue,
+                { player: "South" as const, call: "3H" as const },
+                { player: "West" as const, call: "P" as const },
+            ],
+        )).toMatchObject({
+            kind: "call",
+            call: "4D",
+        });
+
+        expect(suggestNextCall(
+            responderHand,
+            "South",
+            [
+                ...auctionBeforeResponderCue,
+                { player: "South" as const, call: "3H" as const },
+                { player: "West" as const, call: "P" as const },
+                { player: "North" as const, call: "4D" as const },
+                { player: "East" as const, call: "P" as const },
+            ],
+        )).toMatchObject({
+            kind: "call",
             call: "4NT",
-            confidence: "judgment",
+        });
+    });
+
+    it("passes an opposing artificial 4NT instead of treating it as a suit opening", () => {
+        expect(suggestNextCall(
+            hand("AKQJ2.KQ3.432.32"),
+            "North",
+            [
+                { player: "East", call: "1C" },
+                { player: "South", call: "P" },
+                { player: "West", call: "4NT" },
+            ],
+        )).toMatchObject({
+            kind: "call",
+            call: "P",
+            explanation: expect.stringMatching(/without an implemented defense/i),
         });
     });
 
