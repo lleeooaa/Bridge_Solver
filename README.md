@@ -36,6 +36,12 @@ at least 4 more HCP in that suit overrides the rank preference; that exception i
 **Inferred**. Competitive natural suit responses exclude suits already bid by opponents, with
 cue-bids handled as separate actions.
 
+When an opponent makes a contract overcall before responder's first call, the engine checks legal
+natural opening responses before using competitive-only handling. Over a 1NT opening, it can skip
+blocked or artificial responses and still choose a natural 3NT with the system's 10-15 HCP
+balanced range. Two-level suit calls over 1NT remain Reverse Cappelletti; three-level suit calls
+are treated as natural overcalls.
+
 The shared HCP threshold layer combines the current bidder's HCP with partner's public range to
 guide continued game, slam, or grand-slam exploration. Invitations require both range bounds:
 game at lower 22 / upper 24, slam at lower 28 / upper 30, and grand slam at lower 33 / upper 35

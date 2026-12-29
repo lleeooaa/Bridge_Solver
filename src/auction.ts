@@ -756,6 +756,33 @@ const responderHcpRange = (
     return null;
 };
 
+const isFirstNaturalResponseToOneNotrump = (
+    previousBids: readonly ContractAuctionCall[],
+    entry: ContractAuctionCall,
+): boolean => {
+    const opening = previousBids[0];
+    if (opening?.call !== "1NT" ||
+        !samePartnership(opening.player, entry.player) ||
+        opening.player === entry.player) {
+        return false;
+    }
+    const teamBids = previousBids.filter((bid) => samePartnership(bid.player, entry.player));
+    const hasFirstResponseContext = teamBids.length === 1 &&
+        teamBids[0]?.player === opening.player &&
+        teamBids[0]?.call === opening.call &&
+        previousBids.some((bid) => !samePartnership(bid.player, entry.player));
+    if (!hasFirstResponseContext) return false;
+
+    const opponentBid = previousBids.find((bid) =>
+        !samePartnership(bid.player, entry.player),
+    );
+    if (entry.call === "3C" || entry.call === "3D" || entry.call === "3NT") return true;
+    if (entry.call === "2NT") return opponentBid === undefined || Number(opponentBid.call[0]) !== 2;
+    return entry.call === "4NT" &&
+        opponentBid !== undefined &&
+        Number(opponentBid.call[0]) <= 3;
+};
+
 const rebidHcpRange = (
     teamBids: readonly ContractAuctionCall[],
     player: Direction,
@@ -952,7 +979,7 @@ const competitiveOpeningResponseHcpRange = (
     if (response.call === "1NT") return hcpRange(8, 10);
     if (response.call === "2NT") return hcpRange(11, 12);
     if (response.call === "3NT") return hcpRange(13, null);
-    if (responseSuit === openingSuit) {
+    if (responseSuit !== null && responseSuit === openingSuit) {
         if (responseLevel === Number(opening.call[0]) + 1) return hcpRange(6, 9);
         if (responseLevel >= Number(opening.call[0]) + 2) return hcpRange(0, 7);
     }
@@ -1050,6 +1077,9 @@ const publicHcpRangeForCall = (
     if (previousBids.length === 0) return openingHcpRange(entryBid);
     if (isDirectUnusualVsUnusualResponse(previousBids, entry.player)) {
         return entryBid.call === "3NT" ? hcpRange(13, null) : hcpRange(6, 17);
+    }
+    if (isFirstNaturalResponseToOneNotrump(previousBids, entryBid)) {
+        return responderHcpRange("1NT", entryBid.call);
     }
     const partnerDoubleRange = hcpRangeAfterPartnerDouble(previousCalls, previousBids, entryBid);
     if (partnerDoubleRange !== null) return partnerDoubleRange;
@@ -1156,6 +1186,16 @@ const publicShapeDeclarationForCall = (
             return { suitLengths: { [suit]: minimumSuitLengthRange(3) } };
         }
         return null;
+    }
+    if (isFirstNaturalResponseToOneNotrump(previousBids, entry)) {
+        if (entry.call.endsWith("NT")) return balancedShapeDeclaration();
+        const responseSuit = suitForCall(entry.call);
+        return responseSuit === null
+            ? null
+            : {
+                balanced: false,
+                suitLengths: { [responseSuit]: minimumSuitLengthRange(6) },
+            };
     }
     const lastAction = [...previousCalls].reverse().find((bid) => bid.call !== "P");
     if (lastAction?.call === "X" &&
@@ -2414,20 +2454,38 @@ const respondToOneMinor = (
 
 const respondToOneNotrump = (
     hand: Readonly<Record<Suit, readonly Rank[]>>,
+    options: {
+        readonly legalCall?: (candidate: ContractBid) => boolean;
+        readonly naturalOnly?: boolean;
+        readonly naturalCall?: (candidate: ContractBid) => boolean;
+    } = {},
 ): AuctionDecision => {
+    const canCall = (candidate: ContractBid): boolean =>
+        (options.legalCall?.(candidate) ?? true) &&
+        (!options.naturalOnly || (options.naturalCall?.(candidate) ?? true));
     const points = highCardPoints(hand);
     const hearts = suitLength(hand, "hearts");
     const spades = suitLength(hand, "spades");
     const bothMajorsFive = hearts >= 5 && spades >= 5;
     const hasFourCardMajor = hearts >= 4 || spades >= 4;
 
-    if (points >= 8 && hasFourCardMajor && (!bothMajorsFive || points >= 10)) {
+    if (!options.naturalOnly &&
+        points >= 8 && hasFourCardMajor && (!bothMajorsFive || points >= 10) &&
+        canCall("2C")) {
         return call("2C", "Use Stayman with 8+ HCP and a four-card major.");
     }
     if (points >= 9 && points <= 15 && Math.max(hearts, spades) >= 6) {
-        const major = chooseLongestSuit(hand, (["hearts", "spades"] as const).filter(
-            (suit) => suitLength(hand, suit) >= 6,
-        ), "Texas transfer", QUALITY_AWARE_SUIT_ORDER);
+        const major = options.naturalOnly
+            ? { kind: "none" } as const
+            : chooseLongestSuit(
+                hand,
+                (["hearts", "spades"] as const).filter(
+                    (suit) => suitLength(hand, suit) >= 6 &&
+                        canCall(suit === "hearts" ? "4D" : "4H"),
+                ),
+                "Texas transfer",
+                QUALITY_AWARE_SUIT_ORDER,
+            );
         if (major.kind === "ambiguous") return ambiguous(major.message);
         if (major.kind === "selected") {
             return call(
@@ -2438,8 +2496,16 @@ const respondToOneNotrump = (
         }
     }
 
-    if (Math.max(hearts, spades) >= 5) {
-        const major = chooseMajorOpening(hand);
+    if (!options.naturalOnly && Math.max(hearts, spades) >= 5) {
+        const major = chooseLongestSuit(
+            hand,
+            (["hearts", "spades"] as const).filter(
+                (suit) => suitLength(hand, suit) >= 5 &&
+                    canCall(suit === "hearts" ? "2D" : "2H"),
+            ),
+            "major opening",
+            QUALITY_AWARE_SUIT_ORDER,
+        );
         if (major.kind === "ambiguous") return ambiguous(major.message);
         if (major.kind === "selected") {
             return call(
@@ -2450,21 +2516,24 @@ const respondToOneNotrump = (
         }
     }
 
-    if (isBalanced(hand) && points >= 8 && points <= 9) {
+    if (isBalanced(hand) && points >= 8 && points <= 9 && canCall("2NT")) {
         return call("2NT", "Invite game with a balanced 8-9 HCP hand.");
     }
-    if (isBalanced(hand) && points >= 10 && points <= 15) {
+    if (isBalanced(hand) && points >= 10 && points <= 15 && canCall("3NT")) {
         return call("3NT", "Bid game with a balanced 10-15 HCP hand.");
     }
-    if (isBalanced(hand) && points >= 16 && points <= 17) {
+    if (isBalanced(hand) && points >= 16 && points <= 17 && canCall("4NT")) {
         return call("4NT", "Invite slam quantitatively with 16-17 HCP.");
     }
 
     if (points >= 6 && points <= 7) {
-        const minors = BID_SUITS.slice(0, 2).filter(
-            (suit) => suitLength(hand, suit) >= 6 &&
-                hand[suit].filter((rank) => rank === "A" || rank === "K" || rank === "Q").length >= 2,
-        );
+        const minors = BID_SUITS.slice(0, 2).filter((suit) => {
+            const bid = bidCall(3, suit);
+            return suitLength(hand, suit) >= 6 &&
+                hand[suit].filter((rank) => rank === "A" || rank === "K" || rank === "Q").length >= 2 &&
+                isBid(bid) &&
+                canCall(bid);
+        });
         const minor = chooseLongestSuit(hand, minors, "invitational minor response");
         if (minor.kind === "ambiguous") return ambiguous(minor.message);
         if (minor.kind === "selected") {
@@ -2595,6 +2664,91 @@ const responseToOpening = (
     }
     if (level === 3) return respondToThreeLevelPreempt(hand, suit);
     return unsupported(`No response rules are implemented for the opening ${openingCall}.`);
+};
+
+const isNaturalOpeningResponse = (
+    openingCall: ContractBid,
+    responseCall: ContractBid,
+    opponentOvercalledAtTwoLevel: boolean,
+    opponentOvercalledAtThreeOrLower: boolean,
+): boolean => {
+    if (openingCall === "1NT") {
+        if (responseCall === "2NT") return !opponentOvercalledAtTwoLevel;
+        if (responseCall === "4NT") return opponentOvercalledAtThreeOrLower;
+        return responseCall === "3C" ||
+            responseCall === "3D" ||
+            responseCall === "3NT";
+    }
+    if (openingCall === "2NT") {
+        return responseCall === "3NT" || responseCall === "4NT" || responseCall === "5NT";
+    }
+    if (openingCall === "2C") return false;
+
+    const openingSuit = suitForCall(openingCall);
+    const openingLevel = Number(openingCall[0]);
+    if (responseCall === "2NT" &&
+        ((openingLevel === 1 &&
+            (openingSuit === "hearts" || openingSuit === "spades")) ||
+            openingLevel === 2)) {
+        return false;
+    }
+    return true;
+};
+
+const naturalFirstOpeningResponse = (
+    hand: Readonly<Record<Suit, readonly Rank[]>>,
+    context: AuctionContext,
+): AuctionDecision | null => {
+    const opening = context.opening;
+    const lastAction = context.lastAction;
+    if (opening === undefined ||
+        !context.isCompetitive ||
+        context.player !== partnerOf(opening.player) ||
+        lastAction === undefined ||
+        !isBid(lastAction.call) ||
+        samePartnership(lastAction.player, context.player)) {
+        return null;
+    }
+
+    const teamBids = context.bids.filter((entry) => samePartnership(entry.player, context.player));
+    if (teamBids.length !== 1 ||
+        teamBids[0]?.player !== opening.player ||
+        teamBids[0]?.call !== opening.call) {
+        return null;
+    }
+
+    const opponentCalls = context.bids.filter(
+        (entry) => !samePartnership(entry.player, opening.player),
+    );
+    const opponentOvercalledAtTwoLevel = opponentCalls.some(
+        (entry) => Number(entry.call[0]) === 2,
+    );
+    const opponentOvercalledAtThreeOrLower = opponentCalls.some(
+        (entry) => Number(entry.call[0]) <= 3,
+    );
+    const decision = opening.call === "1NT"
+        ? respondToOneNotrump(hand, {
+            legalCall: (candidate) => isLegalCall(context.player, candidate, context.auction),
+            naturalOnly: true,
+            naturalCall: (candidate) => {
+                if (candidate === "2NT") return !opponentOvercalledAtTwoLevel;
+                if (candidate === "4NT") return opponentOvercalledAtThreeOrLower;
+                return true;
+            },
+        })
+        : responseToOpening(hand, opening.call);
+    if (decision.kind !== "call" ||
+        !isBid(decision.call) ||
+        !isLegalCall(context.player, decision.call, context.auction) ||
+        !isNaturalOpeningResponse(
+            opening.call,
+            decision.call,
+            opponentOvercalledAtTwoLevel,
+            opponentOvercalledAtThreeOrLower,
+        )) {
+        return null;
+    }
+    return decision;
 };
 
 const replyToOneNotrump = (
@@ -4992,7 +5146,19 @@ const responderRebid = (
             }
             return call("P", "Pass without a minor fit or game-going values.");
         }
-        if (firstBid === "1NT") return respondToReverseCappelletti(hand, partnerCall);
+        if (firstBid === "1NT") {
+            if (partnerCall === "2C" ||
+                partnerCall === "2D" ||
+                partnerCall === "2H" ||
+                partnerCall === "2S" ||
+                partnerCall === "2NT") {
+                return respondToReverseCappelletti(hand, partnerCall);
+            }
+            if (suitForCall(partnerCall) !== null) {
+                return respondToNaturalOvercall(hand, firstBid, partnerCall, opponentCalledSuits);
+            }
+            return unsupported("Only Reverse Cappelletti or a natural suit overcall is covered over 1NT.");
+        }
 
         const openingSuit = suitForCall(firstBid);
         const overcallSuit = suitForCall(partnerCall);
@@ -5720,6 +5886,8 @@ const responderRebid = (
             return unsupported("A competitive continuation requires an opening bid.");
         }
         if (context.isCompetitive || !samePartnership(context.player, opening.player)) {
+            const naturalResponse = naturalFirstOpeningResponse(hand, context);
+            if (naturalResponse !== null) return naturalResponse;
             return competitiveDecision(hand, context);
         }
         return continueUncontestedAuction(hand, context.player, context.auction, context.bids);

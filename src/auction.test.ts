@@ -510,6 +510,72 @@ describe("auction generation", () => {
             });
         });
 
+        it("keeps a natural 3NT response available over a 1NT preemptive overcall", () => {
+            const auction: PublicAuctionCall[] = [
+                { player: "North", call: "1NT" },
+                { player: "East", call: "3D" },
+            ];
+            const responder = hand("J2.QT65.KT6.AJ54");
+
+            expect(suggestNextCall(responder, "South", auction)).toMatchObject({
+                kind: "call",
+                call: "3NT",
+                explanation: expect.stringContaining("10-15 HCP"),
+            });
+
+            const transition = advanceAuctionState(
+                replayAuction(auction),
+                { player: "South", call: "3NT" },
+            );
+            if (transition.kind === "invalid") throw new Error(transition.message);
+            expect(transition.state.hcpRanges.South).toEqual({ lowerBound: 10, upperBound: 15 });
+            expect(transition.state.shapeRanges.South.balanced).toBe(true);
+
+            const hands = createEmptyHands();
+            const notations = {
+                North: "A94.K94.AQ2.Q632",
+                East: "K5.A82.J987543.9",
+                South: "J2.QT65.KT6.AJ54",
+                West: "QT8763.J73.-.KT87",
+            };
+            for (const seat of DIRECTIONS) hands[seat] = hand(notations[seat]);
+            const generated = generateAuction(hands, "North");
+
+            expect(generated.status).toBe("complete");
+            expect(generated.calls.slice(0, 3).map(({ player, call }) => `${player}:${call}`))
+                .toEqual(["North:1NT", "East:3D", "South:3NT"]);
+            expect(generated.contract).toMatchObject({
+                level: 3,
+                strain: "no-trump",
+                declarer: "North",
+            });
+        });
+
+        it("prefers a natural 3NT over a legal transfer when interference leaves it available", () => {
+            const decision = suggestNextCall(hand("KQ432.Q32.K32.J4"), "South", [
+                { player: "North", call: "1NT" },
+                { player: "East", call: "2C" },
+            ]);
+            expect(decision).toMatchObject({
+                kind: "call",
+                call: "3NT",
+                explanation: expect.stringContaining("10-15 HCP"),
+            });
+        });
+
+        it("treats a partner's three-level suit overcall of 1NT as natural", () => {
+            const decision = suggestNextCall(hand("QT8763.J73.-.KT87"), "West", [
+                { player: "North", call: "1NT" },
+                { player: "East", call: "3D" },
+                { player: "South", call: "P" },
+            ]);
+
+            expect(decision).toMatchObject({ kind: "call", call: "P" });
+            if (decision.kind === "call") {
+                expect(decision.explanation).not.toContain("Reverse Cappelletti");
+            }
+        });
+
         it("starts New Minor Forcing with invitational values and a five-card major", () => {
             expect(suggestNextCall(hand("KQJ.AT832.543.32"), "South", [
                 { player: "North", call: "1C" },
