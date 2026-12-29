@@ -292,6 +292,58 @@ describe("auction generation", () => {
         });
     });
 
+    it("uses fit-support points for major raises only after an eight-card fit is known", () => {
+        const openingAuction: PublicAuctionCall[] = [
+            { player: "North", call: "1H" },
+            { player: "East", call: "P" },
+        ];
+        const voidHand = hand("QJ32.543.987654.-");
+        const singletonHand = hand("QJ32.654.Q9876.5");
+        const noEightCardFitHand = hand("QJ32.54.9876543.-");
+
+        expect(suggestNextCall(voidHand, "South", openingAuction)).toMatchObject({
+            kind: "call",
+            call: "2H",
+            explanation: expect.stringMatching(/6 support points/i),
+        });
+        expect(suggestNextCall(singletonHand, "South", openingAuction)).toMatchObject({
+            kind: "call",
+            call: "2H",
+            explanation: expect.stringMatching(/6 support points/i),
+        });
+        expect(suggestNextCall(noEightCardFitHand, "South", openingAuction)).toMatchObject({
+            kind: "call",
+            call: "P",
+        });
+
+        const afterRaise = replayAuction([
+            ...openingAuction,
+            { player: "South", call: "2H" },
+            { player: "West", call: "P" },
+            { player: "North", call: "2NT" },
+            { player: "East", call: "P" },
+        ]);
+        expect(afterRaise.hcpRanges.South).toEqual({ lowerBound: 0, upperBound: 9 });
+        expect(suggestNextCall(voidHand, "South", afterRaise).kind).not.toBe("unsupported");
+    });
+
+    it("prefers notrump to an eight-card major fit when both hands are known balanced", () => {
+        const state = replayAuction([
+            { player: "North", call: "1H" },
+            { player: "East", call: "P" },
+            { player: "South", call: "2H" },
+            { player: "West", call: "P" },
+            { player: "North", call: "2NT" },
+            { player: "East", call: "P" },
+        ]);
+
+        expect(state.shapeRanges.North.balanced).toBe(true);
+        expect(suggestNextCall(hand("K32.Q32.J432.K32"), "South", state)).toMatchObject({
+            kind: "call",
+            call: "3NT",
+        });
+    });
+
     describe("remaining handbook constructive conventions", () => {
         it("uses a one-level overcall with the handbook's range, suit length, and honors", () => {
             expect(suggestNextCall(hand("KQ987.A32.KQ2.54"), "East", [
@@ -367,6 +419,49 @@ describe("auction generation", () => {
             ])).toMatchObject({
                 kind: "call",
                 call: "X",
+            });
+        });
+
+        it("treats 2NT over partner's natural overcall as natural, not Ogust", () => {
+            const east = hand("QJ.K7532.Q852.Q6");
+            const west = hand("AKT8762.6.AT76.A");
+            const auction: PublicAuctionCall[] = [
+                { player: "North", call: "2H" },
+                { player: "East", call: "P" },
+                { player: "South", call: "P" },
+                { player: "West", call: "2S" },
+                { player: "North", call: "P" },
+            ];
+
+            expect(suggestNextCall(east, "East", auction)).toMatchObject({
+                kind: "call",
+                call: "2NT",
+                explanation: expect.stringMatching(/natural/i),
+            });
+
+            const afterNaturalInvite = replayAuction([
+                ...auction,
+                { player: "East", call: "2NT" },
+                { player: "South", call: "P" },
+            ]);
+            expect(afterNaturalInvite.partnerships.EW.inquiry).toBeNull();
+            expect(suggestNextCall(west, "West", afterNaturalInvite)).toMatchObject({
+                kind: "call",
+                call: "3S",
+                explanation: expect.not.stringMatching(/Ogust/i),
+            });
+
+            const afterNaturalRebid = replayAuction([
+                ...auction,
+                { player: "East", call: "2NT" },
+                { player: "South", call: "P" },
+                { player: "West", call: "3S" },
+                { player: "North", call: "P" },
+            ]);
+            expect(afterNaturalRebid.shapeRanges.West.suitLengths.spades.lowerBound).toBe(6);
+            expect(suggestNextCall(east, "East", afterNaturalRebid)).toMatchObject({
+                kind: "call",
+                call: "4S",
             });
         });
 

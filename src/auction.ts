@@ -97,6 +97,7 @@ export interface AuctionHcpRange {
 
 export type AuctionHandConstraint =
     | { readonly kind: "hcp-range"; readonly range: AuctionHcpRange }
+    | { readonly kind: "fit-support-points-range"; readonly suit: Suit; readonly range: AuctionHcpRange }
     | { readonly kind: "suit-length-range"; readonly suit: Suit; readonly range: AuctionSuitLengthRange }
     | { readonly kind: "balanced"; readonly value: boolean }
     | { readonly kind: "not"; readonly constraint: AuctionHandConstraint }
@@ -423,6 +424,11 @@ const isBalanced = (hand: Readonly<Record<Suit, readonly Rank[]>>): boolean => {
     return ["4333", "4432", "5332"].includes(shape);
 };
 
+const isNotrumpShape = (hand: Readonly<Record<Suit, readonly Rank[]>>): boolean => {
+    const lengths = SUITS.map((suit) => suitLength(hand, suit));
+    return lengths.every((length) => length >= 2 && length <= 5);
+};
+
 const is4333 = (hand: Readonly<Record<Suit, readonly Rank[]>>): boolean =>
     SUITS.map((suit) => suitLength(hand, suit))
         .sort((left, right) => right - left)
@@ -516,6 +522,15 @@ const extractAuctionHandFacts = (
     },
 });
 
+const fitSupportPoints = (
+    facts: AuctionHandFacts,
+    trumpSuit: Suit,
+): number => facts.hcp + SUITS.reduce((points, suit) => {
+    if (suit === trumpSuit) return points;
+    const length = facts.suitLengths[suit];
+    return points + (length === 0 ? 3 : length === 1 ? 1 : 0);
+}, 0);
+
 const evaluateAuctionHandConstraint = (
     facts: AuctionHandFacts,
     constraint: AuctionHandConstraint,
@@ -526,6 +541,13 @@ const evaluateAuctionHandConstraint = (
                 facts.hcp >= constraint.range.lowerBound) &&
                 (constraint.range.upperBound === null ||
                     facts.hcp <= constraint.range.upperBound);
+        case "fit-support-points-range": {
+            const points = fitSupportPoints(facts, constraint.suit);
+            return (constraint.range.lowerBound === null ||
+                points >= constraint.range.lowerBound) &&
+                (constraint.range.upperBound === null ||
+                    points <= constraint.range.upperBound);
+        }
         case "suit-length-range": {
             const length = facts.suitLengths[constraint.suit];
             return length >= constraint.range.lowerBound &&
@@ -557,6 +579,8 @@ const hcpConstraintResult = (
                 points >= constraint.range.lowerBound) &&
                 (constraint.range.upperBound === null ||
                     points <= constraint.range.upperBound);
+        case "fit-support-points-range":
+            return null;
         case "suit-length-range": {
             const knownRange = shapeRange.suitLengths[constraint.suit];
             if (knownRange.upperBound < constraint.range.lowerBound ||
@@ -595,6 +619,7 @@ const containsHcpConstraint = (constraint: AuctionHandConstraint): boolean => {
     switch (constraint.kind) {
         case "hcp-range":
             return true;
+        case "fit-support-points-range":
         case "suit-length-range":
         case "balanced":
             return false;
@@ -672,6 +697,15 @@ const balancedShapeDeclaration = (): AuctionShapeDeclaration => ({
     },
 });
 
+const notrumpShapeDeclaration = (): AuctionShapeDeclaration => ({
+    suitLengths: {
+        clubs: suitLengthRange(2, 5),
+        diamonds: suitLengthRange(2, 5),
+        hearts: suitLengthRange(2, 5),
+        spades: suitLengthRange(2, 5),
+    },
+});
+
 const openingHcpRange = (opening: ContractAuctionCall): AuctionHcpRange | null => {
     if (opening.call === "1NT") return hcpRange(15, 17);
     if (opening.call === "2C") return hcpRange(22, null);
@@ -725,7 +759,7 @@ const responderHcpRange = (
             return hcpRange(6, null);
         }
         if (responseSuit === openingSuit && responseLevel === 2) {
-            return openingIsMajor ? hcpRange(6, 9) : hcpRange(10, null);
+            return openingIsMajor ? hcpRange(0, 9) : hcpRange(10, null);
         }
         if (responseSuit === openingSuit && responseLevel === 3) {
             return openingIsMajor ? hcpRange(0, 5) : hcpRange(0, 8);
@@ -754,6 +788,32 @@ const responderHcpRange = (
         if (responseSuit === openingSuit && responseLevel === 4) return hcpRange(0, 9);
     }
     return null;
+};
+
+const fitSupportPointsConstraintForCall = (
+    previousCalls: readonly PublicAuctionCall[],
+    entry: ContractAuctionCall,
+): AuctionHandConstraint | null => {
+    const previousBids = previousCalls.filter(
+        (bid): bid is ContractAuctionCall => isBid(bid.call),
+    );
+    const opening = previousBids[0];
+    const openingSuit = opening === undefined ? null : suitForCall(opening.call);
+    if (previousBids.length !== 1 ||
+        opening === undefined ||
+        (openingSuit !== "hearts" && openingSuit !== "spades") ||
+        Number(opening.call[0]) !== 1 ||
+        entry.player === opening.player ||
+        !samePartnership(entry.player, opening.player) ||
+        entry.call !== bidCall(2, openingSuit)) {
+        return null;
+    }
+
+    return {
+        kind: "fit-support-points-range",
+        suit: openingSuit,
+        range: hcpRange(6, null),
+    };
 };
 
 const isFirstNaturalResponseToOneNotrump = (
@@ -803,6 +863,11 @@ const rebidHcpRange = (
             if (response.call === "2NT") {
                 if (callValue === "3NT") return hcpRange(14, 17);
                 if (callSuit === openingSuit && callLevel === 4) return hcpRange(12, 13);
+            }
+            if (responseSuit === openingSuit &&
+                response.call === bidCall(2, openingSuit) &&
+                callValue === "2NT") {
+                return hcpRange(18, 19);
             }
             if (responseSuit === openingSuit && response.call === bidCall(2, openingSuit)) {
                 if (callSuit === openingSuit && callLevel === 3) return hcpRange(16, 18);
@@ -907,7 +972,7 @@ const overcallResponseHcpRange = (
         return hcpRange(11, null);
     }
     if (response.call === "1NT") return hcpRange(8, 12);
-    if (response.call === "2NT") return hcpRange(11, 14);
+    if (response.call === "2NT") return hcpRange(10, 12);
     if (response.call === "3NT") return hcpRange(15, null);
     if (responseLevel === 1) return hcpRange(8, null);
     if (responseLevel === 2) return hcpRange(5, 12);
@@ -1256,9 +1321,37 @@ const publicShapeDeclarationForCall = (
         return null;
     }
 
+    if (teamBids.length === 2 &&
+        teamBids[0] === opening &&
+        opening.player === entry.player &&
+        (openingSuit === "hearts" || openingSuit === "spades") &&
+        Number(opening.call[0]) === 1 &&
+        teamBids[1]?.player !== entry.player &&
+        entry.call === "2NT" &&
+        !previousBids.some((bid) => !samePartnership(bid.player, opening.player))) {
+        return balancedShapeDeclaration();
+    }
+
     const partnerBid = teamBids[0];
     if (teamBids.length !== 1 || partnerBid === undefined || partnerBid.player === entry.player) {
+        if (teamBids.length === 2 &&
+            teamBids[0]?.player === entry.player &&
+            teamBids[1]?.player !== entry.player &&
+            teamBids[1]?.call === "2NT" &&
+            isNaturalSuitOvercall(opening.call, teamBids[0].call) &&
+            suit !== null &&
+            suit === suitForCall(teamBids[0].call) &&
+            level > Number(teamBids[0].call[0])) {
+            return {
+                balanced: false,
+                suitLengths: { [suit]: minimumSuitLengthRange(6) },
+            };
+        }
         return null;
+    }
+    if (entry.call === "2NT" &&
+        isNaturalSuitOvercall(opening.call, partnerBid.call)) {
+        return notrumpShapeDeclaration();
     }
     const latestOpponentBid = [...previousBids].reverse().find(
         (bid) => !samePartnership(bid.player, opening.player),
@@ -1566,7 +1659,9 @@ const deriveInquiryKind = (
             source.call === "4D" || source.call === "4H");
     const isTwoNotrumpInquiry = isFirstResponse && firstTeamBid.call === "2NT" &&
         (source.call === "3C" || source.call === "3D" || source.call === "3H");
-    const isOgustInquiry = isFirstResponse && openingSuit !== null &&
+    const isOgustInquiry = isFirstResponse &&
+        state.bids[0] === firstTeamBid &&
+        openingSuit !== null &&
         Number(firstTeamBid.call[0]) === 2 &&
         (openingSuit === "diamonds" || openingSuit === "hearts" || openingSuit === "spades") &&
         source.call === "2NT";
@@ -2107,8 +2202,15 @@ const auctionCallMeaning = (
             call: entry.call,
         })
         : null;
+    const fitSupportConstraint = isBid(entry.call)
+        ? fitSupportPointsConstraintForCall(context.auction, {
+            player: entry.player,
+            call: entry.call,
+        })
+        : null;
     const constraints: AuctionHandConstraint[] = [];
     if (hcpRange !== null) constraints.push(hcpConstraint(hcpRange));
+    if (fitSupportConstraint !== null) constraints.push(fitSupportConstraint);
     if (shapeDeclaration?.balanced !== undefined) {
         constraints.push({ kind: "balanced", value: shapeDeclaration.balanced });
     }
@@ -2362,12 +2464,21 @@ const respondToOneMajor = (
 ): AuctionDecision => {
     const points = highCardPoints(hand);
     const fit = suitLength(hand, openingSuit);
+    const supportPoints = fit >= 3
+        ? fitSupportPoints(extractAuctionHandFacts(hand), openingSuit)
+        : points;
 
     if (points <= 5) {
         if (fit >= 4) {
             return call(
                 bidCall(3, openingSuit),
                 `Make a preemptive jump raise with 0-5 HCP and four-card support for ${openingSuit}.`,
+            );
+        }
+        if (fit >= 3 && supportPoints >= 6) {
+            return call(
+                bidCall(2, openingSuit),
+                `Raise ${openingSuit} with ${points} HCP plus shortness for ${supportPoints} support points.`,
             );
         }
         return call("P", "Pass with 0-5 HCP and no qualifying preemptive raise.");
@@ -4535,13 +4646,30 @@ const responderRebid = (
             }
         }
 
-        if (isBalanced(hand) && openingSuit !== null && hasStopper(hand, openingSuit)) {
-            const nt = minimumNotrumpBid(currentHighBid);
-            if (nt === "1NT" && points >= 8 && points <= 12) return call(nt, "Show a balanced 8-12 HCP hand with a stopper.");
-            if (nt === "2NT" && points >= 11 && points <= 14) return call(nt, "Invite game with 11-14 HCP and a stopper.");
-            if (points >= 15) {
-                const game = minimumNotrumpBid(currentHighBid, 3);
-                if (game !== null) return call(game, "Bid game with a stopper and 15+ HCP.");
+        if (openingSuit !== null && hasStopper(hand, openingSuit)) {
+            if (isBalanced(hand)) {
+                const nt = minimumNotrumpBid(currentHighBid);
+                if (nt === "1NT" && points >= 8 && points <= 12) {
+                    return call(nt, "Show a balanced 8-12 HCP hand with a stopper.");
+                }
+                if (nt === "2NT" && points >= 11 && points <= 14) {
+                    return call(nt, "Invite game with 11-14 HCP and a stopper.");
+                }
+                if (points >= 15) {
+                    const game = minimumNotrumpBid(currentHighBid, 3);
+                    if (game !== null) return call(game, "Bid game with a stopper and 15+ HCP.");
+                }
+            }
+            if (isNotrumpShape(hand)) {
+                const nt = minimumNotrumpBid(currentHighBid);
+                if (nt === "2NT" && points >= 10 && points <= 12) {
+                    return call(
+                        nt,
+                        "Make a natural 2NT response with a semi-balanced 10-12 HCP hand and a stopper.",
+                        "inferred",
+                        "judgment",
+                    );
+                }
             }
         }
 
@@ -5369,6 +5497,21 @@ const responderRebid = (
                     return call(
                         game,
                         "Accept partner's natural 2NT invitation with a balanced hand, game values, and an opening-suit stopper.",
+                        "inferred",
+                        "judgment",
+                    );
+                }
+            }
+            if (suitLength(hand, overcallSuit) >= 6 && points >= 13) {
+                const rebid = minimumLegalBid(
+                    overcallSuit,
+                    currentHighBid,
+                    Number(overcall[0]) + 1,
+                );
+                if (rebid !== null) {
+                    return call(
+                        rebid,
+                        `Rebid the original ${overcallSuit} naturally, showing six or more cards after partner's natural 2NT invitation.`,
                         "inferred",
                         "judgment",
                     );
@@ -6290,17 +6433,29 @@ const suggestNextCallInState = (
     const hcpThreshold = hcpThresholdDecision(combinedHcpRange(hand, player, state.hcpRanges));
     const thresholdStrain = (): Suit | "no-trump" => {
         const agreedSuit = agreedTrumpSuit(player, auction);
-        if (agreedSuit !== null) return agreedSuit;
-
+        const partner = partnerOf(player);
+        const partnerShape = state.shapeRanges[partner];
         const partnerSuitCalls = context.bids
-            .filter((entry) => samePartnership(entry.player, player) && entry.player !== player)
+            .filter((entry) =>
+                samePartnership(entry.player, player) &&
+                entry.player !== player &&
+                deriveInquiryKind(state, entry) === null)
             .map((entry) => suitForCall(entry.call))
             .filter((suit): suit is Suit => suit !== null);
-        const fitSuit = selectNaturalSuit(partnerSuitCalls.filter(
-            (suit) => suitLength(hand, suit) >=
-                (suit === "hearts" || suit === "spades" ? 3 : 4),
-        ));
-        if (fitSuit !== undefined) return fitSuit;
+        const fitSuits = [...new Set(
+            agreedSuit === null
+                ? partnerSuitCalls
+                : [...partnerSuitCalls, agreedSuit],
+        )].filter((suit) =>
+            suitLength(hand, suit) + partnerShape.suitLengths[suit].lowerBound >= 8,
+        );
+        const fitSuit = selectNaturalSuit(fitSuits);
+        if (fitSuit !== undefined) {
+            const knownFitLength = suitLength(hand, fitSuit) +
+                partnerShape.suitLengths[fitSuit].lowerBound;
+            const bothHandsKnownBalanced = isBalanced(hand) && partnerShape.balanced === true;
+            if (!(bothHandsKnownBalanced && knownFitLength === 8)) return fitSuit;
+        }
         return "no-trump";
     };
     const thresholdCall = (value: AuctionCallValue, explanation: string): AuctionDecision | null =>
@@ -6655,7 +6810,12 @@ const suggestNextCallInState = (
                         suitForCall(entry.call) === "hearts" ||
                         suitForCall(entry.call) === "spades"),
             );
-            if (ask === "2NT" && weakTwo !== undefined) {
+            if (ask === "2NT" &&
+                weakTwo !== undefined &&
+                weakTwo === openingBid &&
+                openingBid === context.bids[0] &&
+                samePartnership(weakTwo.player, source.player) &&
+                weakTwo.player !== source.player) {
                 const suit = suitForCall(weakTwo.call);
                 if (suit !== null) {
                     const honors = topHonorCount(hand, suit);

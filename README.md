@@ -39,7 +39,7 @@ cue-bids handled as separate actions.
 When an opponent makes a natural suit overcall before responder's first call to a major opening,
 the engine prefers an available natural fit or suit response. A five-card new suit at the two level
 is treated as an inferred, non-forcing free bid with 8+ HCP; natural notrump responses require a
-balanced hand and a stopper in the overcall suit. Competitive interference does not inherit the
+balanced or semi-balanced hand and a stopper in the overcall suit. Competitive interference does not inherit the
 uncontested forcing-1NT or 2/1 game-force meanings. Advancer routing uses the full call history,
 including passes; constructive simple raises show 6-10 HCP, while weak jump raises show 0-5 HCP.
 The engine passes over partner's game unless a forcing or slam obligation remains.
@@ -49,7 +49,9 @@ Over a 1NT opening, the engine can skip blocked or artificial responses and stil
 Cappelletti; three-level suit calls are treated as natural overcalls.
 
 The shared HCP threshold layer combines the current bidder's HCP with partner's public range to
-guide continued game, slam, or grand-slam exploration. Invitations require both range bounds:
+guide continued game, slam, or grand-slam exploration. A trump fit is considered established at
+eight cards using the bidder's actual length and partner's public minimum; when both hands are
+known balanced and the fit is exactly eight cards, the engine can prefer notrump. Invitations require both range bounds:
 game at lower 22 / upper 24, slam at lower 28 / upper 30, and grand slam at lower 33 / upper 35
 HCP. The force thresholds are 24, 30, and 35. With an agreed trump suit, the engine shows
 available control cues before asking for key cards, and an invitation-only RKCB ask waits until
@@ -61,7 +63,9 @@ natural descriptions and active convention responses may be completed before the
 continuation.
 
 The shared auction state records each call's public meaning as typed hand constraints: HCP and
-suit-length ranges, balanced-hand facts, and composed positive or negative predicates. The same
+suit-length ranges, fit-support-point ranges, balanced-hand facts, and composed positive or negative predicates. A
+void adds three fit-support points and a singleton one, without changing actual HCP, and only after
+the bidder can establish an eight-card fit from public information. The same
 meaning interpreter is used when selecting a configured call, validating a suggestion, and
 replaying an auction. It checks the current hand against the exact constraints and projects simple
 HCP and shape facts into the existing per-seat summaries; compound constraints remain available
