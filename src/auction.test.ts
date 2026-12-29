@@ -436,11 +436,18 @@ describe("auction generation", () => {
                 { player: "South" as const, call: "2NT" as const },
                 { player: "West" as const, call: "P" as const },
             ];
-            expect(suggestNextCall(hand("AK32.432.Q32.432"), "North", relay)).toMatchObject({
+            const openerHand = hand("AKJ2.KQ2.Q32.J32");
+            const responderHand = hand("AK32.432.Q32.432");
+
+            expect(suggestOpeningCall(openerHand)).toMatchObject({
+                kind: "call",
+                call: "1NT",
+            });
+            expect(suggestNextCall(openerHand, "North", relay)).toMatchObject({
                 kind: "call",
                 call: "3C",
             });
-            expect(suggestNextCall(hand("AK32.432.Q32.432"), "South", [
+            expect(suggestNextCall(responderHand, "South", [
                 ...relay,
                 { player: "North", call: "3C" },
                 { player: "East", call: "P" },
@@ -479,7 +486,12 @@ describe("auction generation", () => {
         });
 
         it("answers Roman Gerber and RKCB from the bidder's own hand", () => {
-            expect(suggestNextCall(hand("AK32.Q32.K32.Q32"), "North", [
+            const gerberHand = hand("AK32.Q32.K32.QJ2");
+            expect(suggestOpeningCall(gerberHand)).toMatchObject({
+                kind: "call",
+                call: "1NT",
+            });
+            expect(suggestNextCall(gerberHand, "North", [
                 { player: "North", call: "1NT" },
                 { player: "East", call: "P" },
                 { player: "South", call: "4C" },
@@ -489,7 +501,12 @@ describe("auction generation", () => {
                 call: "4H",
             });
 
-            expect(suggestNextCall(hand("AKQ2.Q32.K32.K32"), "North", [
+            const rkcbHand = hand("AKQ32.KQJ2.K2.32");
+            expect(suggestOpeningCall(rkcbHand)).toMatchObject({
+                kind: "call",
+                call: "1S",
+            });
+            expect(suggestNextCall(rkcbHand, "North", [
                 { player: "North", call: "1S" },
                 { player: "East", call: "P" },
                 { player: "South", call: "2S" },
@@ -504,6 +521,27 @@ describe("auction generation", () => {
             });
         });
 
+        it("recognizes Jacoby 2NT and answers RKCB from a five-card major opening", () => {
+            const openerHand = hand("AKQ2.AKJ32.Q3.32");
+            expect(suggestOpeningCall(openerHand)).toMatchObject({
+                kind: "call",
+                call: "1H",
+            });
+            expect(suggestNextCall(openerHand, "North", [
+                { player: "North", call: "1H" },
+                { player: "East", call: "P" },
+                { player: "South", call: "2NT" },
+                { player: "West", call: "P" },
+                { player: "North", call: "3H" },
+                { player: "East", call: "P" },
+                { player: "South", call: "4NT" },
+                { player: "West", call: "P" },
+            ])).toMatchObject({
+                kind: "call",
+                call: "5C",
+            });
+        });
+
         it("answers RKCB interference with DOPI/DEPO and redoubles a doubled cue-bid", () => {
             const rkcb = [
                 { player: "North" as const, call: "1S" as const },
@@ -514,14 +552,19 @@ describe("auction generation", () => {
                 { player: "East" as const, call: "P" as const },
                 { player: "South" as const, call: "4NT" as const },
             ];
-            expect(suggestNextCall(hand("QJ32.432.432.432"), "North", [
+            const openerHand = hand("QJ987.KQ32.KQ.32");
+            expect(suggestOpeningCall(openerHand)).toMatchObject({
+                kind: "call",
+                call: "1S",
+            });
+            expect(suggestNextCall(openerHand, "North", [
                 ...rkcb,
                 { player: "West", call: "5C" },
             ])).toMatchObject({
                 kind: "call",
                 call: "X",
             });
-            expect(suggestNextCall(hand("QJ32.432.432.432"), "North", [
+            expect(suggestNextCall(openerHand, "North", [
                 ...rkcb,
                 { player: "West", call: "5D" },
             ])).toMatchObject({
@@ -543,7 +586,14 @@ describe("auction generation", () => {
         });
 
         it("uses a Lightner double when void in a side suit called by the opponents", () => {
-            expect(suggestNextCall(hand("AKQ32.-.KQ32.AK32"), "East", [
+            const eastHand = hand("AQ32.-.J432.KJ432");
+            expect(suggestNextCall(eastHand, "East", [
+                { player: "North", call: "1H" },
+            ])).toMatchObject({
+                kind: "call",
+                call: "P",
+            });
+            expect(suggestNextCall(eastHand, "East", [
                 { player: "North", call: "1H" },
                 { player: "East", call: "P" },
                 { player: "South", call: "1S" },
@@ -562,7 +612,12 @@ describe("auction generation", () => {
     });
 
     it("shows a four-card spade suit after Stayman", () => {
-        expect(suggestNextCall(hand("AKQ2.KQ3.A43.543"), "North", [
+        const openerHand = hand("AKQ2.KJ3.A43.543");
+        expect(suggestOpeningCall(openerHand)).toMatchObject({
+            kind: "call",
+            call: "1NT",
+        });
+        expect(suggestNextCall(openerHand, "North", [
             { player: "North", call: "1NT" },
             { player: "East", call: "P" },
             { player: "South", call: "2C" },
@@ -607,8 +662,12 @@ describe("auction generation", () => {
             { player: "West", call: "P" },
         ];
         const state = replayAuction(auction);
-        const northHand = hand("KQJ32.AK3.A32.32");
+        const northHand = hand("AKJ32.AK32.A3.32");
 
+        expect(suggestOpeningCall(northHand)).toMatchObject({
+            kind: "call",
+            call: "1S",
+        });
         expect(state.partnerships.NS.force?.kind).toBe("game");
         expect(suggestNextCall(northHand, "North", state))
             .toEqual(suggestNextCall(northHand, "North", auction));
@@ -793,6 +852,34 @@ describe("auction generation", () => {
             "P", "P", "P", "1D", "P", "1S", "P", "1NT", "P",
             "P", "P",
         ]);
+    });
+
+    it("keeps the natural 2NT rebid before completing a HCP game force", () => {
+        const hands = createEmptyHands();
+        const notations = {
+            North: "964.AK97.AJ6.AQJ",
+            East: "KJ.J85.KQ95.T965",
+            South: "A532.QT43.82.873",
+            West: "QT87.62.T743.K42",
+        };
+        for (const seat of DIRECTIONS) hands[seat] = hand(notations[seat]);
+
+        const result = generateAuction(hands, "North");
+
+        expect(result.status).toBe("complete");
+        expect(result.calls.map(({ player, call }) => `${player}:${call}`)).toEqual([
+            "North:1C",
+            "East:P",
+            "South:1H",
+            "West:P",
+            "North:2NT",
+            "East:P",
+            "South:3NT",
+            "West:P",
+            "North:P",
+            "East:P",
+        ]);
+        expect(result.contract).toMatchObject({ level: 3, strain: "no-trump" });
     });
 
     it("does not turn a game-force range into a slam invitation through Ogust", () => {
@@ -1070,12 +1157,17 @@ describe("auction generation", () => {
         });
     });
 
-    it("passes an opposing artificial 4NT instead of treating it as a suit opening", () => {
+    it("passes an opposing RKCB 4NT when no interference defense is implemented", () => {
+        const northHand = hand("9876.432.32.9876");
         expect(suggestNextCall(
-            hand("AKQJ2.KQ3.432.32"),
+            northHand,
             "North",
             [
-                { player: "East", call: "1C" },
+                { player: "East", call: "1S" },
+                { player: "South", call: "P" },
+                { player: "West", call: "2S" },
+                { player: "North", call: "P" },
+                { player: "East", call: "3S" },
                 { player: "South", call: "P" },
                 { player: "West", call: "4NT" },
             ],

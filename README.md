@@ -42,8 +42,11 @@ game at lower 22 / upper 24, slam at lower 28 / upper 30, and grand slam at lowe
 HCP. The force thresholds are 24, 30, and 35. With an agreed trump suit, the engine shows
 available control cues before asking for key cards, and an invitation-only RKCB ask waits until
 both partners have shown control. Without an agreed suit, 4NT remains a quantitative invitation.
-The engine does not invent HCP ranges for calls whose meanings are unknown; useful natural
-descriptions and active convention responses may be completed before the threshold continuation.
+When the game-force threshold is met, the engine preserves a legal natural below-game rebid and
+uses subsequent public HCP ranges to ensure the auction reaches game instead of jumping there
+immediately. The engine does not invent HCP ranges for calls whose meanings are unknown; useful
+natural descriptions and active convention responses may be completed before the threshold
+continuation.
 
 This is not an exhaustive bidding-system interpreter: less common continuations, unresolved
 hand-shape ties, and defenses that depend on an opponent's undisclosed agreements may be reported
