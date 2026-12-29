@@ -48,12 +48,29 @@ immediately. The engine does not invent HCP ranges for calls whose meanings are 
 natural descriptions and active convention responses may be completed before the threshold
 continuation.
 
-The shared auction state also records opening-pass HCP limits and conservative suit-length or
-balanced-hand constraints for supported natural calls. Before recommending a call, the engine
-checks the current hand against that player's earlier public constraints and checks that the
-proposed call's public meaning fits the hand. Competitive continuations distinguish the original
-overcaller, their partner, and an opponent's raise; unsupported or contradictory histories are
-reported rather than reinterpreted as a different convention.
+The shared auction state records each call's public meaning as typed hand constraints: HCP and
+suit-length ranges, balanced-hand facts, and composed positive or negative predicates. The same
+meaning interpreter is used when selecting a configured call, validating a suggestion, and
+replaying an auction. It checks the current hand against the exact constraints and projects simple
+HCP and shape facts into the existing per-seat summaries; compound constraints remain available
+for later decisions. This lets a pass communicate excluded values as well as a bid's positive
+meaning. Competitive continuations distinguish the original overcaller, their partner, and an
+opponent's raise; unsupported or contradictory histories are reported rather than reinterpreted as
+a different convention.
+
+Contextual choice rules match the bidder's role and auction pattern, then select from calls whose
+hand predicates fit. Their call meanings are also recorded by the shared interpreter, not by
+separate reducer or validator branches. For example, after a direct 2D weak-two opening and a 3D
+preemptive raise, opener's 4D invitation means 10-11 HCP; passing means the complementary range
+and narrows opener's public HCP summary to 6-9. The rule only applies while its auction pattern
+remains intact: an opponent's contract bid interrupts it, while a double alone does not. Once
+responder has acted over a weak two, later competitive turns do not replay the initial-response
+rules. Likewise, a low-HCP partner of a takeout doubler is not forced above the three-level to
+answer.
+
+The rule framework is shared across call selection, public-state updates, and validation, while
+handbook conventions not yet expressed as configured choice rules continue through the existing
+rule layers and are checked against the same public-meaning state.
 
 This is not an exhaustive bidding-system interpreter: less common continuations, unresolved
 hand-shape ties, and defenses that depend on an opponent's undisclosed agreements may be reported

@@ -932,6 +932,136 @@ describe("auction generation", () => {
         expect(calls).not.toContain("XX");
     });
 
+    it("treats a weak-two opener's 4D rebid as an invitation, not a raise of their own opening", () => {
+        const auction: PublicAuctionCall[] = [
+            { player: "North", call: "2D" },
+            { player: "East", call: "P" },
+            { player: "South", call: "3D" },
+            { player: "West", call: "X" },
+        ];
+        const weakOpener = hand("Q7.JT3.KJ9432.43");
+        const invitationalOpener = hand("QJ2.AJ3.KT9432.4");
+
+        expect(suggestNextCall(weakOpener, "North", auction)).toMatchObject({
+            kind: "call",
+            call: "P",
+        });
+        expect(suggestNextCall(invitationalOpener, "North", auction)).toMatchObject({
+            kind: "call",
+            call: "4D",
+            explanation: expect.stringContaining("Invite 5D with 10-11 HCP"),
+        });
+
+        const state = replayAuction(auction);
+        const invitation = advanceAuctionState(state, { player: "North", call: "4D" });
+        if (invitation.kind === "invalid") throw new Error(invitation.message);
+        expect(invitation.state.hcpRanges.North).toEqual({ lowerBound: 10, upperBound: 11 });
+
+        expect(suggestNextCall(hand("AKJ6.Q642.T85.T9"), "South", [
+            ...auction,
+            { player: "North", call: "4D" },
+            { player: "East", call: "P" },
+        ])).toMatchObject({
+            kind: "call",
+            call: "5D",
+            explanation: expect.stringContaining("Accept partner's 4D invitation"),
+        });
+    });
+
+    it("records call meanings, including pass and fit information, through auction replay", () => {
+        const weakTwoSequence: PublicAuctionCall[] = [
+            { player: "North", call: "2D" },
+            { player: "East", call: "P" },
+            { player: "South", call: "3D" },
+            { player: "West", call: "X" },
+        ];
+        const openerPass = advanceAuctionState(
+            replayAuction(weakTwoSequence),
+            { player: "North", call: "P" },
+        );
+        if (openerPass.kind === "invalid") throw new Error(openerPass.message);
+        expect(openerPass.state.hcpRanges.North).toEqual({ lowerBound: 6, upperBound: 9 });
+
+        const invitationSequence: PublicAuctionCall[] = [
+            { player: "North", call: "2D" },
+            { player: "East", call: "P" },
+            { player: "South", call: "3D" },
+            { player: "West", call: "P" },
+            { player: "North", call: "4D" },
+            { player: "East", call: "P" },
+        ];
+        const lowResponder = hand("AKJ6.J642.T85.T9");
+        expect(suggestNextCall(lowResponder, "South", invitationSequence)).toMatchObject({
+            kind: "call",
+            call: "P",
+        });
+        const responderPass = advanceAuctionState(
+            replayAuction(invitationSequence),
+            { player: "South", call: "P" },
+        );
+        if (responderPass.kind === "invalid") throw new Error(responderPass.message);
+        expect(responderPass.state.hcpRanges.South).toEqual({ lowerBound: 0, upperBound: 9 });
+        expect(responderPass.state.shapeRanges.South.suitLengths.diamonds.lowerBound).toBe(3);
+
+        const interruptedSequence: PublicAuctionCall[] = [
+            { player: "North", call: "2D" },
+            { player: "East", call: "P" },
+            { player: "South", call: "3D" },
+            { player: "West", call: "3S" },
+        ];
+        const interruptedPass = advanceAuctionState(
+            replayAuction(interruptedSequence),
+            { player: "North", call: "P" },
+        );
+        if (interruptedPass.kind === "invalid") throw new Error(interruptedPass.message);
+        expect(interruptedPass.state.hcpRanges.North).toEqual({ lowerBound: 6, upperBound: 11 });
+    });
+
+    it("keeps takeout-doubler and advancer roles after opponents continue bidding", () => {
+        expect(suggestNextCall(hand("953.987.Q7.A8765"), "East", [
+            { player: "North", call: "2D" },
+            { player: "East", call: "P" },
+            { player: "South", call: "3D" },
+            { player: "West", call: "X" },
+            { player: "North", call: "4D" },
+        ])).toMatchObject({
+            kind: "call",
+            call: "P",
+            explanation: expect.stringContaining("0-7 HCP"),
+        });
+
+        expect(suggestNextCall(hand("T842.AK5.A6.KQJ2"), "West", [
+            { player: "North", call: "2D" },
+            { player: "East", call: "P" },
+            { player: "South", call: "3D" },
+            { player: "West", call: "X" },
+            { player: "North", call: "4D" },
+            { player: "East", call: "P" },
+            { player: "South", call: "5D" },
+        ])).toMatchObject({
+            kind: "call",
+            call: "P",
+            explanation: expect.stringContaining("takeout doubler after partner passes"),
+        });
+    });
+
+    it("does not make the reported weak-two deal's opener invite without invitational strength", () => {
+        const hands = createEmptyHands();
+        const notations = {
+            North: "Q7.JT3.KJ9432.43",
+            East: "953.987.Q7.A8765",
+            South: "AKJ6.Q642.T85.T9",
+            West: "T842.AK5.A6.KQJ2",
+        };
+        for (const seat of DIRECTIONS) hands[seat] = hand(notations[seat]);
+
+        const result = generateAuction(hands, "North");
+        expect(result.status).toBe("complete");
+        expect(result.calls.some(({ player, call }) => player === "North" && call === "4D")).toBe(false);
+        expect(result.calls.some(({ player, call }) => player === "South" && call === "5D")).toBe(false);
+        expect(result.calls.some(({ explanation }) => explanation.includes("(3NT)"))).toBe(false);
+    });
+
     it("keeps the natural 2NT rebid before completing a HCP game force", () => {
         const hands = createEmptyHands();
         const notations = {

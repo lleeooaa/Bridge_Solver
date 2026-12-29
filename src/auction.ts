@@ -95,6 +95,14 @@ export interface AuctionHcpRange {
     readonly upperBound: number | null;
 }
 
+export type AuctionHandConstraint =
+    | { readonly kind: "hcp-range"; readonly range: AuctionHcpRange }
+    | { readonly kind: "suit-length-range"; readonly suit: Suit; readonly range: AuctionSuitLengthRange }
+    | { readonly kind: "balanced"; readonly value: boolean }
+    | { readonly kind: "not"; readonly constraint: AuctionHandConstraint }
+    | { readonly kind: "and"; readonly constraints: readonly AuctionHandConstraint[] }
+    | { readonly kind: "or"; readonly constraints: readonly AuctionHandConstraint[] };
+
 export interface AuctionSuitLengthRange {
     readonly lowerBound: number;
     readonly upperBound: number;
@@ -121,6 +129,7 @@ export interface AuctionState {
     readonly partnerships: Readonly<Record<AuctionPartnership, AuctionPartnershipState>>;
     readonly hcpRanges: Readonly<Record<Direction, AuctionHcpRange | null>>;
     readonly shapeRanges: Readonly<Record<Direction, AuctionShapeRange>>;
+    readonly publicConstraints: Readonly<Record<Direction, readonly AuctionHandConstraint[]>>;
 }
 
 export type AuctionStateResolution =
@@ -139,6 +148,50 @@ interface AuctionContext {
     readonly consecutivePasses: number;
     readonly isCompetitive: boolean;
     readonly obligation: AuctionObligation;
+}
+
+type AuctionActorRole =
+    | "opener"
+    | "responder"
+    | "overcaller"
+    | "advancer"
+    | "takeout-doubler"
+    | "doubler-partner";
+
+interface AuctionChoicePattern {
+    readonly actorRole: AuctionActorRole;
+    readonly openingCall?: ContractBid;
+    readonly partnerCall?: ContractBid;
+    readonly partnerCallPosition?: "first-after-opening" | "last-after-opening";
+    readonly actorPreviousCall?: ContractBid;
+    readonly partnerCallAfterActorCall?: boolean;
+    readonly onlyPassesBeforePartnerCall?: boolean;
+    readonly noOpponentContractAfter?: "actor-call" | "partner-call";
+    readonly noActorCallAfterPartnerCall?: boolean;
+    readonly requiredLegalCall?: ContractBid;
+}
+
+interface AuctionChoiceAlternative {
+    readonly call: ContractBid;
+    readonly condition: AuctionHandConstraint;
+    readonly explanation: string;
+}
+
+interface AuctionChoiceRule {
+    readonly id: string;
+    readonly pattern: AuctionChoicePattern;
+    readonly alternatives: readonly AuctionChoiceAlternative[];
+    readonly fallback: {
+        readonly call: "P";
+        readonly explanation: string;
+    };
+    readonly inferFallbackComplement: boolean;
+}
+
+interface AuctionCallMeaning {
+    readonly constraint: AuctionHandConstraint | null;
+    readonly hcpRange: AuctionHcpRange | null;
+    readonly shapeDeclaration: AuctionShapeDeclaration | null;
 }
 
 type AuctionContextResolution =
@@ -410,6 +463,181 @@ const hcpRange = (
     lowerBound: number | null,
     upperBound: number | null,
 ): AuctionHcpRange => ({ lowerBound, upperBound });
+
+interface AuctionHandFacts {
+    readonly hcp: number;
+    readonly balanced: boolean;
+    readonly suitLengths: Readonly<Record<Suit, number>>;
+}
+
+const hcpConstraint = (range: AuctionHcpRange): AuctionHandConstraint => ({
+    kind: "hcp-range",
+    range,
+});
+
+const suitLengthConstraint = (
+    suit: Suit,
+    range: AuctionSuitLengthRange,
+): AuctionHandConstraint => ({ kind: "suit-length-range", suit, range });
+
+const notConstraint = (constraint: AuctionHandConstraint): AuctionHandConstraint => ({
+    kind: "not",
+    constraint,
+});
+
+const allConstraints = (
+    constraints: readonly AuctionHandConstraint[],
+): AuctionHandConstraint => {
+    const only = constraints[0];
+    return constraints.length === 1 && only !== undefined
+        ? only
+        : { kind: "and", constraints };
+};
+
+const anyConstraint = (
+    constraints: readonly AuctionHandConstraint[],
+): AuctionHandConstraint => {
+    const only = constraints[0];
+    return constraints.length === 1 && only !== undefined
+        ? only
+        : { kind: "or", constraints };
+};
+
+const extractAuctionHandFacts = (
+    hand: Readonly<Record<Suit, readonly Rank[]>>,
+): AuctionHandFacts => ({
+    hcp: highCardPoints(hand),
+    balanced: isBalanced(hand),
+    suitLengths: {
+        clubs: suitLength(hand, "clubs"),
+        diamonds: suitLength(hand, "diamonds"),
+        hearts: suitLength(hand, "hearts"),
+        spades: suitLength(hand, "spades"),
+    },
+});
+
+const evaluateAuctionHandConstraint = (
+    facts: AuctionHandFacts,
+    constraint: AuctionHandConstraint,
+): boolean => {
+    switch (constraint.kind) {
+        case "hcp-range":
+            return (constraint.range.lowerBound === null ||
+                facts.hcp >= constraint.range.lowerBound) &&
+                (constraint.range.upperBound === null ||
+                    facts.hcp <= constraint.range.upperBound);
+        case "suit-length-range": {
+            const length = facts.suitLengths[constraint.suit];
+            return length >= constraint.range.lowerBound &&
+                length <= constraint.range.upperBound;
+        }
+        case "balanced":
+            return facts.balanced === constraint.value;
+        case "not":
+            return !evaluateAuctionHandConstraint(facts, constraint.constraint);
+        case "and":
+            return constraint.constraints.every((part) =>
+                evaluateAuctionHandConstraint(facts, part),
+            );
+        case "or":
+            return constraint.constraints.some((part) =>
+                evaluateAuctionHandConstraint(facts, part),
+            );
+    }
+};
+
+const hcpConstraintResult = (
+    constraint: AuctionHandConstraint,
+    points: number,
+    shapeRange: AuctionShapeRange,
+): boolean | null => {
+    switch (constraint.kind) {
+        case "hcp-range":
+            return (constraint.range.lowerBound === null ||
+                points >= constraint.range.lowerBound) &&
+                (constraint.range.upperBound === null ||
+                    points <= constraint.range.upperBound);
+        case "suit-length-range": {
+            const knownRange = shapeRange.suitLengths[constraint.suit];
+            if (knownRange.upperBound < constraint.range.lowerBound ||
+                knownRange.lowerBound > constraint.range.upperBound) {
+                return false;
+            }
+            return knownRange.lowerBound >= constraint.range.lowerBound &&
+                knownRange.upperBound <= constraint.range.upperBound
+                ? true
+                : null;
+        }
+        case "balanced":
+            return shapeRange.balanced === null ? null : shapeRange.balanced === constraint.value;
+        case "not": {
+            const result = hcpConstraintResult(constraint.constraint, points, shapeRange);
+            return result === null ? null : !result;
+        }
+        case "and": {
+            const results = constraint.constraints.map((part) =>
+                hcpConstraintResult(part, points, shapeRange),
+            );
+            if (results.some((result) => result === false)) return false;
+            return results.every((result) => result === true) ? true : null;
+        }
+        case "or": {
+            const results = constraint.constraints.map((part) =>
+                hcpConstraintResult(part, points, shapeRange),
+            );
+            if (results.some((result) => result === true)) return true;
+            return results.every((result) => result === false) ? false : null;
+        }
+    }
+};
+
+const containsHcpConstraint = (constraint: AuctionHandConstraint): boolean => {
+    switch (constraint.kind) {
+        case "hcp-range":
+            return true;
+        case "suit-length-range":
+        case "balanced":
+            return false;
+        case "not":
+            return containsHcpConstraint(constraint.constraint);
+        case "and":
+        case "or":
+            return constraint.constraints.some(containsHcpConstraint);
+    }
+};
+
+const projectHcpRangeWithConstraint = (
+    current: AuctionHcpRange | null,
+    constraint: AuctionHandConstraint | null,
+    shapeRange: AuctionShapeRange,
+): AuctionHcpRange | null => {
+    if (constraint === null || !containsHcpConstraint(constraint)) return current;
+    const lower = current?.lowerBound ?? 0;
+    const upper = current?.upperBound ?? 40;
+    const possible: number[] = [];
+    for (let points = lower; points <= upper; points += 1) {
+        if (hcpConstraintResult(constraint, points, shapeRange) !== false) possible.push(points);
+    }
+    const minimum = possible[0];
+    const maximum = possible[possible.length - 1];
+    if (minimum === undefined || maximum === undefined) return null;
+    if (current === null && minimum === 0 && maximum === 40) return null;
+    return hcpRange(minimum, maximum);
+};
+
+const constraintHasPossibleHcp = (
+    current: AuctionHcpRange | null,
+    constraint: AuctionHandConstraint | null,
+    shapeRange: AuctionShapeRange,
+): boolean => {
+    if (constraint === null || !containsHcpConstraint(constraint)) return true;
+    const lower = current?.lowerBound ?? 0;
+    const upper = current?.upperBound ?? 40;
+    for (let points = lower; points <= upper; points += 1) {
+        if (hcpConstraintResult(constraint, points, shapeRange) !== false) return true;
+    }
+    return false;
+};
 
 const suitLengthRange = (
     lowerBound: number,
@@ -833,29 +1061,29 @@ const publicHcpRangeForCall = (
 
     const teamBids = previousBids.filter((bid) => samePartnership(bid.player, entry.player));
     if (teamBids.length === 0) {
-        const opening = previousBids[0];
-        return opening === undefined ? null : directOvercallHcpRange(opening, entryBid);
+        const firstBid = previousBids[0];
+        return firstBid === undefined ? null : directOvercallHcpRange(firstBid, entryBid);
     }
     const firstTeamBid = teamBids[0];
     if (teamBids.length === 1 && firstTeamBid !== undefined &&
         firstTeamBid.player !== entry.player) {
-        const opening = previousBids[0];
-        if (opening !== undefined && firstTeamBid !== opening) {
-            return overcallResponseHcpRange(opening, firstTeamBid, entryBid, previousBids);
+        const firstBid = previousBids[0];
+        if (firstBid !== undefined && firstTeamBid !== firstBid) {
+            return overcallResponseHcpRange(firstBid, firstTeamBid, entryBid, previousBids);
         }
-        if (opening !== undefined && previousBids.some(
-            (bid) => !samePartnership(bid.player, opening.player),
+        if (firstBid !== undefined && previousBids.some(
+            (bid) => !samePartnership(bid.player, firstBid.player),
         )) {
-            return competitiveOpeningResponseHcpRange(opening, entryBid, previousBids);
+            return competitiveOpeningResponseHcpRange(firstBid, entryBid, previousBids);
         }
         return responderHcpRange(firstTeamBid.call, entryBid.call);
     }
     if (teamBids.length >= 2 && firstTeamBid !== undefined &&
         firstTeamBid !== previousBids[0]) {
-        const opening = previousBids[0];
-        return opening === undefined || firstTeamBid.player !== entry.player
+        const firstBid = previousBids[0];
+        return firstBid === undefined || firstTeamBid.player !== entry.player
             ? null
-            : naturalOvercallerRebidHcpRange(opening, teamBids, entryBid.call);
+            : naturalOvercallerRebidHcpRange(firstBid, teamBids, entryBid.call);
     }
     return rebidHcpRange(teamBids, entry.player, entryBid.call);
 };
@@ -950,6 +1178,23 @@ const publicShapeDeclarationForCall = (
     if (teamBids.length === 0) {
         if (entry.call === "1NT") return balancedShapeDeclaration();
         if (suit === null || openingSuit === null) return null;
+        if (samePartnership(entry.player, opening.player) &&
+            suit === openingSuit && level > Number(opening.call[0])) {
+            const openingLevel = Number(opening.call[0]);
+            const openingIsMajor = openingSuit === "hearts" || openingSuit === "spades";
+            const minimumSupport = openingLevel === 2
+                ? level === openingLevel + 1 ? 3 : 4
+                : openingLevel === 1
+                    ? openingIsMajor
+                        ? level === 2 ? 3 : 4
+                        : level === 2 ? 4 : 5
+                    : openingLevel === 3 && level === 4 ? 4 : 0;
+            if (minimumSupport > 0) {
+                return {
+                    suitLengths: { [suit]: minimumSuitLengthRange(minimumSupport) },
+                };
+            }
+        }
         if (suit === openingSuit && Number(opening.call[0]) === 1 && level === 2) {
             const shownMajors = openingSuit === "clubs" || openingSuit === "diamonds"
                 ? { hearts: minimumSuitLengthRange(5), spades: minimumSuitLengthRange(5) }
@@ -1103,6 +1348,13 @@ const createEmptyShapeRanges = (): Record<Direction, AuctionShapeRange> => ({
     West: emptyAuctionShapeRange(),
 });
 
+const createEmptyPublicConstraints = (): Record<Direction, readonly AuctionHandConstraint[]> => ({
+    North: [],
+    East: [],
+    South: [],
+    West: [],
+});
+
 export const createAuctionState = (dealer: Direction): AuctionState => ({
     dealer,
     calls: [],
@@ -1117,6 +1369,7 @@ export const createAuctionState = (dealer: Direction): AuctionState => ({
     },
     hcpRanges: createEmptyHcpRanges(),
     shapeRanges: createEmptyShapeRanges(),
+    publicConstraints: createEmptyPublicConstraints(),
 });
 
 const deriveForceFromCall = (
@@ -1347,41 +1600,69 @@ export const advanceAuctionState = (
         };
     }
 
-    const contractCall = isBid(entry.call)
+    const contextResolution = createAuctionContext(entry.player, state);
+    if (contextResolution.kind === "invalid") {
+        return { kind: "invalid", message: contextResolution.message };
+    }
+    const contractCall: ContractAuctionCall | null = isBid(entry.call)
         ? { player: entry.player, call: entry.call }
         : null;
     const recordedCall: PublicAuctionCall = contractCall ?? {
         player: entry.player,
         call: entry.call,
     };
+    const meaning = auctionCallMeaning(contextResolution.context, recordedCall);
     const calls = [...state.calls, recordedCall];
     const bids = contractCall === null ? state.bids : [...state.bids, contractCall];
     const hcpRanges = { ...state.hcpRanges };
-    const declaredHcpRange = publicHcpRangeForCall(state.calls, recordedCall);
-    if (declaredHcpRange !== null) {
-        const mergedHcpRange = mergeHcpRange(hcpRanges[entry.player], declaredHcpRange);
-        if (mergedHcpRange === null) {
+    const publicConstraints = { ...state.publicConstraints };
+    const previousConstraints = publicConstraints[entry.player];
+    const combinedConstraints = meaning.constraint === null
+        ? allConstraints(previousConstraints)
+        : allConstraints([...previousConstraints, meaning.constraint]);
+    const shapeRanges = { ...state.shapeRanges };
+    if (contractCall !== null && meaning.shapeDeclaration !== null) {
+        const mergedShapeRange = mergeShapeRange(
+            shapeRanges[entry.player],
+            meaning.shapeDeclaration,
+        );
+        if (mergedShapeRange === null) {
             return {
                 kind: "invalid",
-                message: `${entry.player}'s ${entry.call} conflicts with their public HCP range from earlier calls.`,
+                message: `${entry.player}'s ${entry.call} conflicts with their public suit-length or shape constraints from earlier calls.`,
             };
         }
-        hcpRanges[entry.player] = mergedHcpRange;
+        shapeRanges[entry.player] = mergedShapeRange;
     }
-    const shapeRanges = { ...state.shapeRanges };
-    if (contractCall !== null) {
-        const declaration = publicShapeDeclarationForCall(state.calls, contractCall);
-        if (declaration !== null) {
-            const mergedShapeRange = mergeShapeRange(shapeRanges[entry.player], declaration);
-            if (mergedShapeRange === null) {
-                return {
-                    kind: "invalid",
-                    message: `${entry.player}'s ${entry.call} conflicts with their public suit-length or shape constraints from earlier calls.`,
-                };
-            }
-            shapeRanges[entry.player] = mergedShapeRange;
-        }
+    if (meaning.constraint !== null) {
+        publicConstraints[entry.player] = [...previousConstraints, meaning.constraint];
     }
+    const declaredHcpRange = meaning.hcpRange;
+    const mergedHcpRange = declaredHcpRange === null
+        ? hcpRanges[entry.player]
+        : mergeHcpRange(hcpRanges[entry.player], declaredHcpRange);
+    if (declaredHcpRange !== null && mergedHcpRange === null) {
+        return {
+            kind: "invalid",
+            message: `${entry.player}'s ${entry.call} conflicts with their public HCP range from earlier calls.`,
+        };
+    }
+    const projectedHcpRange = projectHcpRangeWithConstraint(
+        mergedHcpRange,
+        combinedConstraints,
+        shapeRanges[entry.player],
+    );
+    if (!constraintHasPossibleHcp(
+        mergedHcpRange,
+        combinedConstraints,
+        shapeRanges[entry.player],
+    )) {
+        return {
+            kind: "invalid",
+            message: `${entry.player}'s ${entry.call} conflicts with their previously stated hand constraints.`,
+        };
+    }
+    if (projectedHcpRange !== null) hcpRanges[entry.player] = projectedHcpRange;
     const partnerships: Record<AuctionPartnership, AuctionPartnershipState> = {
         NS: { ...state.partnerships.NS },
         EW: { ...state.partnerships.EW },
@@ -1449,6 +1730,7 @@ export const advanceAuctionState = (
             partnerships,
             hcpRanges,
             shapeRanges,
+            publicConstraints,
         },
     };
 };
@@ -1523,6 +1805,295 @@ const createAuctionContext = (
             obligation: deriveAuctionObligation(player, state),
         },
     };
+};
+
+const auctionActorRole = (context: AuctionContext): AuctionActorRole => {
+    const ownDouble = [...context.auction].reverse().find(
+        (entry) => entry.call === "X" && samePartnership(entry.player, context.player),
+    );
+    if (ownDouble !== undefined) {
+        return ownDouble.player === context.player ? "takeout-doubler" : "doubler-partner";
+    }
+
+    const opening = context.opening;
+    if (opening === undefined) return "overcaller";
+    if (samePartnership(context.player, opening.player)) {
+        return context.player === opening.player ? "opener" : "responder";
+    }
+
+    const ownBids = context.bids.filter((entry) =>
+        samePartnership(entry.player, context.player),
+    );
+    return ownBids[0] === undefined || ownBids[0].player === context.player
+        ? "overcaller"
+        : "advancer";
+};
+
+const auctionChoiceRules: readonly AuctionChoiceRule[] = [
+    {
+        id: "weak-two-raise-opener-invitation",
+        pattern: {
+            actorRole: "opener",
+            openingCall: "2D",
+            partnerCall: "3D",
+            partnerCallPosition: "first-after-opening",
+            onlyPassesBeforePartnerCall: true,
+            noOpponentContractAfter: "partner-call",
+            noActorCallAfterPartnerCall: true,
+            requiredLegalCall: "4D",
+        },
+        alternatives: [{
+            call: "4D",
+            condition: hcpConstraint(hcpRange(10, 11)),
+            explanation: "Invite 5D with 10-11 HCP after partner's preemptive 3D raise.",
+        }],
+        fallback: {
+            call: "P",
+            explanation: "Pass below the 10-HCP invitation range after partner's 3D raise.",
+        },
+        inferFallbackComplement: true,
+    },
+    {
+        id: "weak-two-raise-invitation-response",
+        pattern: {
+            actorRole: "responder",
+            openingCall: "2D",
+            actorPreviousCall: "3D",
+            partnerCall: "4D",
+            partnerCallPosition: "last-after-opening",
+            partnerCallAfterActorCall: true,
+            noOpponentContractAfter: "actor-call",
+            noActorCallAfterPartnerCall: true,
+            requiredLegalCall: "5D",
+        },
+        alternatives: [{
+            call: "5D",
+            condition: allConstraints([
+                hcpConstraint(hcpRange(10, null)),
+                suitLengthConstraint("diamonds", suitLengthRange(3, 13)),
+            ]),
+            explanation: "Accept partner's 4D invitation with 10 HCP and three-card diamond support.",
+        }],
+        fallback: {
+            call: "P",
+            explanation: "Decline the 4D invitation without 10 HCP and three-card diamond support.",
+        },
+        inferFallbackComplement: true,
+    },
+];
+
+const partnerBidAfterOpening = (
+    context: AuctionContext,
+    position: "first-after-opening" | "last-after-opening",
+): ContractAuctionCall | undefined => {
+    const opening = context.opening;
+    if (opening === undefined) return undefined;
+    const openingIndex = context.auction.indexOf(opening);
+    const partnerBids = context.bids.filter((entry) =>
+        entry.player === partnerOf(context.player) &&
+        context.auction.indexOf(entry) > openingIndex,
+    );
+    return position === "first-after-opening"
+        ? partnerBids[0]
+        : partnerBids[partnerBids.length - 1];
+};
+
+const actorBidAfterOpening = (
+    context: AuctionContext,
+): ContractAuctionCall | undefined => {
+    const opening = context.opening;
+    if (opening === undefined) return undefined;
+    const openingIndex = context.auction.indexOf(opening);
+    return [...context.bids].reverse().find((entry) =>
+        entry.player === context.player &&
+        context.auction.indexOf(entry) > openingIndex,
+    );
+};
+
+const matchesAuctionChoiceRule = (
+    context: AuctionContext,
+    rule: AuctionChoiceRule,
+): boolean => {
+    const { pattern } = rule;
+    const opening = context.opening;
+    if (auctionActorRole(context) !== pattern.actorRole ||
+        (pattern.openingCall !== undefined && opening?.call !== pattern.openingCall)) {
+        return false;
+    }
+
+    const openingIndex = opening === undefined ? -1 : context.auction.indexOf(opening);
+    const partnerBid = pattern.partnerCall === undefined
+        ? undefined
+        : partnerBidAfterOpening(
+            context,
+            pattern.partnerCallPosition ?? "last-after-opening",
+        );
+    if (pattern.partnerCall !== undefined && partnerBid?.call !== pattern.partnerCall) {
+        return false;
+    }
+
+    const partnerBidIndex = partnerBid === undefined
+        ? -1
+        : context.auction.indexOf(partnerBid);
+    const actorBid = actorBidAfterOpening(context);
+    const actorBidIndex = actorBid === undefined ? -1 : context.auction.indexOf(actorBid);
+    if (pattern.actorPreviousCall !== undefined &&
+        actorBid?.call !== pattern.actorPreviousCall) {
+        return false;
+    }
+    if (pattern.partnerCallAfterActorCall === true &&
+        (actorBidIndex < 0 || partnerBidIndex <= actorBidIndex)) {
+        return false;
+    }
+    if (pattern.onlyPassesBeforePartnerCall === true &&
+        (openingIndex < 0 ||
+            partnerBidIndex < 0 ||
+            context.auction.slice(openingIndex + 1, partnerBidIndex)
+                .some((entry) => entry.call !== "P"))) {
+        return false;
+    }
+    if (pattern.noOpponentContractAfter !== undefined) {
+        const triggerIndex = pattern.noOpponentContractAfter === "actor-call"
+            ? actorBidIndex
+            : partnerBidIndex;
+        if (triggerIndex < 0 ||
+            context.auction.slice(triggerIndex + 1).some((entry) =>
+                isBid(entry.call) && !samePartnership(entry.player, context.player),
+            )) {
+            return false;
+        }
+    }
+    if (pattern.noActorCallAfterPartnerCall === true &&
+        (partnerBidIndex < 0 ||
+            context.auction.slice(partnerBidIndex + 1)
+                .some((entry) => entry.player === context.player))) {
+        return false;
+    }
+    return pattern.requiredLegalCall === undefined ||
+        isLegalCall(context.player, pattern.requiredLegalCall, context.auction);
+};
+
+const matchingAuctionChoiceRule = (
+    context: AuctionContext,
+): AuctionChoiceRule | undefined =>
+    auctionChoiceRules.find((rule) => matchesAuctionChoiceRule(context, rule));
+
+const auctionChoiceMeaningForCall = (
+    rule: AuctionChoiceRule,
+    callValue: AuctionCallValue,
+): AuctionHandConstraint | undefined => {
+    const alternative = rule.alternatives.find((candidate) => candidate.call === callValue);
+    if (alternative !== undefined) return alternative.condition;
+    if (callValue === rule.fallback.call && rule.inferFallbackComplement) {
+        return notConstraint(anyConstraint(
+            rule.alternatives.map((candidate) => candidate.condition),
+        ));
+    }
+    return undefined;
+};
+
+const shapeDeclarationFromConstraint = (
+    constraint: AuctionHandConstraint,
+): AuctionShapeDeclaration | null => {
+    if (constraint.kind === "balanced") {
+        return constraint.value ? balancedShapeDeclaration() : null;
+    }
+    if (constraint.kind === "suit-length-range") {
+        return { suitLengths: { [constraint.suit]: constraint.range } };
+    }
+    if (constraint.kind !== "and") return null;
+
+    const suitLengths: Partial<Record<Suit, AuctionSuitLengthRange>> = {};
+    let balanced: boolean | undefined;
+    for (const part of constraint.constraints) {
+        const partDeclaration = shapeDeclarationFromConstraint(part);
+        if (partDeclaration === null) continue;
+        if (partDeclaration.balanced !== undefined) {
+            if (balanced !== undefined && balanced !== partDeclaration.balanced) return null;
+            balanced = partDeclaration.balanced;
+        }
+        for (const suit of SUITS) {
+            const range = partDeclaration.suitLengths[suit];
+            if (range === undefined) continue;
+            const current = suitLengths[suit];
+            const lowerBound = Math.max(current?.lowerBound ?? 0, range.lowerBound);
+            const upperBound = Math.min(current?.upperBound ?? 13, range.upperBound);
+            if (lowerBound > upperBound) return null;
+            suitLengths[suit] = suitLengthRange(lowerBound, upperBound);
+        }
+    }
+    if (balanced === undefined && Object.keys(suitLengths).length === 0) return null;
+    return { ...(balanced === undefined ? {} : { balanced }), suitLengths };
+};
+
+const auctionCallMeaning = (
+    context: AuctionContext,
+    entry: PublicAuctionCall,
+): AuctionCallMeaning => {
+    const choiceRule = matchingAuctionChoiceRule(context);
+    const choiceMeaning = choiceRule === undefined
+        ? undefined
+        : auctionChoiceMeaningForCall(choiceRule, entry.call);
+    if (choiceMeaning !== undefined) {
+        return {
+            constraint: choiceMeaning,
+            hcpRange: null,
+            shapeDeclaration: shapeDeclarationFromConstraint(choiceMeaning),
+        };
+    }
+
+    const hcpRange = publicHcpRangeForCall(context.auction, entry);
+    const shapeDeclaration = isBid(entry.call)
+        ? publicShapeDeclarationForCall(context.auction, {
+            player: entry.player,
+            call: entry.call,
+        })
+        : null;
+    const constraints: AuctionHandConstraint[] = [];
+    if (hcpRange !== null) constraints.push(hcpConstraint(hcpRange));
+    if (shapeDeclaration?.balanced !== undefined) {
+        constraints.push({ kind: "balanced", value: shapeDeclaration.balanced });
+    }
+    if (shapeDeclaration !== null) {
+        for (const suit of SUITS) {
+            const range = shapeDeclaration.suitLengths[suit];
+            if (range !== undefined) constraints.push(suitLengthConstraint(suit, range));
+        }
+    }
+    return {
+        constraint: constraints.length === 0 ? null : allConstraints(constraints),
+        hcpRange,
+        shapeDeclaration,
+    };
+};
+
+const auctionChoiceDecision = (
+    hand: Readonly<Record<Suit, readonly Rank[]>>,
+    context: AuctionContext,
+): AuctionDecision | undefined => {
+    const rule = matchingAuctionChoiceRule(context);
+    if (rule === undefined) return undefined;
+
+    const facts = extractAuctionHandFacts(hand);
+    const applicableAlternatives = rule.alternatives.filter((alternative) =>
+        evaluateAuctionHandConstraint(facts, alternative.condition),
+    );
+    if (applicableAlternatives.length > 1) {
+        return ambiguous(`More than one alternative in auction rule '${rule.id}' matches this hand.`);
+    }
+    const alternative = applicableAlternatives[0];
+    if (alternative !== undefined) {
+        if (!isLegalCall(context.player, alternative.call, context.auction)) {
+            return unsupported(`Auction rule '${rule.id}' produced illegal call ${alternative.call}.`);
+        }
+        return call(alternative.call, alternative.explanation);
+    }
+    if (context.obligation.mustContinue) {
+        return unsupported(
+            `Auction rule '${rule.id}' has no applicable non-pass call, but the auction obligation requires a continuation.`,
+        );
+    }
+    return call(rule.fallback.call, rule.fallback.explanation, "inferred");
 };
 
 const chooseLongestSuit = (
@@ -2553,6 +3124,12 @@ const responderRebidAfterWeakTwo = (
         }
         return call("P", "Decline to bid game after the Ogust response.");
     }
+    if (openingSuit === "diamonds" && responseCall === "3D" && openerCall === "4D") {
+        if (highCardPoints(hand) >= 10 && suitLength(hand, "diamonds") >= 3) {
+            return call("5D", "Accept partner's 4D invitation with 10 HCP and three-card diamond support.");
+        }
+        return call("P", "Decline partner's 4D invitation without maximum values and diamond support.");
+    }
     return call("P", "Pass after the weak-two continuation.");
 };
 
@@ -3460,6 +4037,7 @@ const responderRebid = (
     const responseToTakeoutDouble = (
         hand: Readonly<Record<Suit, readonly Rank[]>>,
         opening: ContractBid,
+        currentHighBid: ContractBid = opening,
     ): AuctionDecision => {
         const openingSuit = suitForCall(opening);
         if (openingSuit === null) return unsupported("A suit opening is required to respond to a takeout double.");
@@ -3476,15 +4054,21 @@ const responderRebid = (
         if (major.kind === "ambiguous") return ambiguous(major.message);
 
         if (points >= 13 && isBalanced(hand) && hasStopper(hand, openingSuit)) {
-            return call("3NT", "Choose 3NT with 13-15 HCP and a stopper in opener's suit.");
+            const notrump = minimumNotrumpBid(currentHighBid, 3);
+            if (notrump === "3NT") {
+                return call("3NT", "Choose 3NT with 13-15 HCP and a stopper in opener's suit.");
+            }
         }
         if (points >= 11 && points <= 12 && isBalanced(hand) && hasStopper(hand, openingSuit)) {
-            return call("2NT", "Invite game with 11-12 HCP, a balanced hand, and a stopper.");
+            const notrump = minimumNotrumpBid(currentHighBid, 2);
+            if (notrump === "2NT") {
+                return call("2NT", "Invite game with 11-12 HCP, a balanced hand, and a stopper.");
+            }
         }
         if (major.kind === "selected") {
             const level = points >= 8 && points <= 12 ? 2 : 1;
-            const bid = minimumLegalBid(major.suit, opening, level);
-            if (bid !== null) {
+            const bid = minimumLegalBid(major.suit, currentHighBid, level);
+            if (bid !== null && (!isGameContract(bid) || points >= 13)) {
                 return call(bid, `Show four or more ${major.suit} after partner's takeout double.`);
             }
         }
@@ -3495,18 +4079,22 @@ const responderRebid = (
         const other = chooseLongestSuit(hand, otherSuits, "response to takeout double");
         if (other.kind === "ambiguous") return ambiguous(other.message);
         if (other.kind === "selected" && points >= 8) {
-            const bid = minimumLegalBid(other.suit, opening, 1);
-            if (bid !== null) return call(bid, `Show ${suitLength(hand, other.suit)} ${other.suit} after the takeout double.`);
+            const bid = minimumLegalBid(other.suit, currentHighBid, 1);
+            if (bid !== null && (!isGameContract(bid) || points >= 13)) {
+                return call(bid, `Show ${suitLength(hand, other.suit)} ${other.suit} after the takeout double.`);
+            }
         }
 
         if (points <= 7 && other.kind === "selected") {
-            const bid = minimumLegalBid(other.suit, opening, 1);
-            if (bid !== null) return call(bid, `Make a minimum response with three or more ${other.suit}.`);
+            const bid = minimumLegalBid(other.suit, currentHighBid, 1);
+            if (bid !== null && Number(bid[0]) <= 3 && !isGameContract(bid)) {
+                return call(bid, `Make a minimum response with three or more ${other.suit}.`);
+            }
         }
 
         if (points <= 7) return call("P", "Pass with 0-7 HCP and no suitable response.");
         if (isBalanced(hand) && hasStopper(hand, openingSuit)) {
-            const nt = minimumNotrumpBid(opening);
+            const nt = minimumNotrumpBid(currentHighBid);
             if (nt !== null && Number(nt[0]) <= 2) return call(nt, "Show a balanced hand with a stopper after the takeout double.");
         }
         return unsupported("No legal natural, notrump, or penalty response to the takeout double applies.");
@@ -3526,11 +4114,19 @@ const responderRebid = (
         if (responseSuit !== null && suitLength(hand, responseSuit) >= 4 && points >= 15) {
             const level = points >= 18 ? 4 : 3;
             const raise = minimumLegalBid(responseSuit, currentHighBid, level);
-            if (raise !== null) return call(raise, "Raise partner's takeout-double response with four-card support and extra values.");
+            const gameLevel = responseSuit === "clubs" || responseSuit === "diamonds" ? 5 : 4;
+            if (raise !== null &&
+                Number(raise[0]) <= gameLevel &&
+                (!isGameContract(raise) || points >= 18)) {
+                return call(raise, "Raise partner's takeout-double response with four-card support and extra values.");
+            }
         }
         if (responseSuit !== null && suitLength(hand, responseSuit) >= 3 && points >= 18) {
             const raise = minimumLegalBid(responseSuit, currentHighBid, 3);
-            if (raise !== null) return call(raise, "Invite or force game with a fit and 18+ HCP after the takeout double.");
+            const gameLevel = responseSuit === "clubs" || responseSuit === "diamonds" ? 5 : 4;
+            if (raise !== null && Number(raise[0]) <= gameLevel) {
+                return call(raise, "Invite or force game with a fit and 18+ HCP after the takeout double.");
+            }
         }
         if (isBalanced(hand) && points >= 19 && hasStopper(hand, openingSuit)) {
             const notrump = minimumNotrumpBid(currentHighBid, 2);
@@ -3547,10 +4143,46 @@ const responderRebid = (
             if (suit.kind === "ambiguous") return ambiguous(suit.message);
             if (suit.kind === "selected") {
                 const bid = minimumLegalBid(suit.suit, currentHighBid, 2);
-                if (bid !== null) return call(bid, `Show a strong five-card ${suit.suit} suit after the takeout double.`);
+                const gameLevel = suit.suit === "clubs" || suit.suit === "diamonds" ? 5 : 4;
+                if (bid !== null && Number(bid[0]) <= gameLevel) {
+                    return call(bid, `Show a strong five-card ${suit.suit} suit after the takeout double.`);
+                }
             }
         }
         return call("P", "Pass after partner's takeout-double response without extra strength.");
+    };
+
+    const rebidAfterTakeoutDoubleAndPartnerPass = (
+        hand: Readonly<Record<Suit, readonly Rank[]>>,
+        opening: ContractBid,
+        currentHighBid: ContractBid,
+    ): AuctionDecision => {
+        const openingSuit = suitForCall(opening);
+        const points = highCardPoints(hand);
+        if (points >= 18 && openingSuit !== null) {
+            if (isBalanced(hand) && hasStopper(hand, openingSuit)) {
+                const notrump = minimumNotrumpBid(currentHighBid, 2);
+                if (notrump !== null && Number(notrump[0]) <= 3) {
+                    return call(notrump, "Show a strong balanced hand after partner passes the takeout double.");
+                }
+            }
+
+            const suit = chooseLongestSuit(
+                hand,
+                BID_SUITS.filter((candidate) =>
+                    candidate !== openingSuit && suitLength(hand, candidate) >= 5,
+                ),
+                "takeout doubler's rebid after partner passes",
+            );
+            if (suit.kind === "ambiguous") return ambiguous(suit.message);
+            if (suit.kind === "selected") {
+                const bid = minimumLegalBid(suit.suit, currentHighBid, 2);
+                if (bid !== null && !isGameContract(bid)) {
+                    return call(bid, `Show a strong five-card ${suit.suit} suit after partner passes the takeout double.`);
+                }
+            }
+        }
+        return call("P", "Pass as the takeout doubler after partner passes; no safe natural rebid applies.");
     };
 
     const respondToNaturalOvercall = (
@@ -4338,8 +4970,9 @@ const responderRebid = (
         partnerCall: AuctionCallValue,
         opponentCalledSuits: readonly Suit[] = [],
         isDirectMichaelsCall = false,
+        currentHighBid: ContractBid = firstBid,
     ): AuctionDecision => {
-        if (partnerCall === "X") return responseToTakeoutDouble(hand, firstBid);
+        if (partnerCall === "X") return responseToTakeoutDouble(hand, firstBid, currentHighBid);
         if (!isBid(partnerCall)) {
             return unsupported("A natural, takeout-double, or conventional overcall is required.");
         }
@@ -4619,6 +5252,13 @@ const responderRebid = (
 
         const ownBids = allBids.filter((entry) => samePartnership(entry.player, player));
         const ownOpening = ownBids[0];
+        const priorWeakTwoResponse = firstBid.call !== "2C" &&
+            Number(firstBid.call[0]) === 2
+            ? ownBids.find((entry) => entry.player === player && entry !== firstBid)
+            : undefined;
+        const ownTakeoutDouble = [...auction].reverse().find(
+            (entry) => entry.call === "X" && samePartnership(entry.player, player),
+        );
         const lastAction = context.lastAction;
         const lastOwnAction = [...auction].reverse().find(
             (entry) => samePartnership(entry.player, player) && entry.call !== "P",
@@ -4709,10 +5349,15 @@ const responderRebid = (
                 (entry) => entry.call === "X" && samePartnership(entry.player, player),
             );
             if (doubleIndex >= 0) {
-                const partnerResponse = allBids.find(
-                    (entry) => auction.indexOf(entry) > doubleIndex &&
-                        samePartnership(entry.player, player),
+                const postDoubleBids = allBids.filter((entry) =>
+                    auction.indexOf(entry) > doubleIndex &&
+                    samePartnership(entry.player, player),
                 );
+                const ownRebid = postDoubleBids.find((entry) => entry.player === player);
+                if (ownRebid !== undefined) {
+                    return call("P", "Pass after already rebidding over partner's takeout double.");
+                }
+                const partnerResponse = postDoubleBids.find((entry) => entry.player !== player);
                 if (partnerResponse !== undefined && latestBid !== undefined) {
                     return rebidAfterTakeoutDouble(
                         hand,
@@ -4725,12 +5370,22 @@ const responderRebid = (
         }
 
         if (ownOpening === undefined) {
-            if (auction.some((entry) => entry.call === "X" && samePartnership(entry.player, player))) {
+            if (ownTakeoutDouble !== undefined) {
+                if (ownTakeoutDouble.player === player) {
+                    if (firstBid.call === "1NT" || Number(firstBid.call[0]) >= 4) {
+                        return call("P", "Pass after partner passes the penalty double.");
+                    }
+                    return rebidAfterTakeoutDoubleAndPartnerPass(
+                        hand,
+                        firstBid.call,
+                        latestBid.call,
+                    );
+                }
                 if (firstBid.call === "1NT") return respondToPartnerPenaltyDoubleOfNotrump(hand);
                 if (Number(firstBid.call[0]) >= 4) {
                     return call("P", "Defend partner's penalty double of the high-level preempt.");
                 }
-                return responseToTakeoutDouble(hand, firstBid.call);
+                return responseToTakeoutDouble(hand, firstBid.call, latestBid.call);
             }
             return directOvercall(hand, latestBid.call);
         }
@@ -4779,6 +5434,12 @@ const responderRebid = (
         if (lastAction?.call === "X") {
             if (samePartnership(lastAction.player, player)) {
                 if (firstSideIsOurs) {
+                    if (priorWeakTwoResponse !== undefined) {
+                        return call(
+                            "P",
+                            `Pass after already responding to partner's weak-two opening (${priorWeakTwoResponse.call}).`,
+                        );
+                    }
                     const opponentBid = [...allBids].reverse().find(
                         (entry) => !samePartnership(entry.player, player),
                     );
@@ -4786,12 +5447,18 @@ const responderRebid = (
                         ? unsupported("A negative double requires a prior opposing contract bid.")
                         : openerAfterNegativeDouble(hand, firstBid.call, opponentBid.call);
                 }
-                return responseToTakeoutDouble(hand, firstBid.call);
+                return responseToTakeoutDouble(hand, firstBid.call, latestBid.call);
             }
             if (firstBid.call === "1NT" && firstSideIsOurs) {
                 return respondToOpposingNoTrumpOvercall(hand, "X");
             }
             if (firstSideIsOurs) {
+                if (priorWeakTwoResponse !== undefined) {
+                    return call(
+                        "P",
+                        `Pass after already responding to partner's weak-two opening (${priorWeakTwoResponse.call}).`,
+                    );
+                }
                 const doubledContract = lastContractBid(auction.slice(0, lastActionIndex));
                 return doubledContract === undefined
                     ? unsupported("The doubled contract could not be identified.")
@@ -4901,7 +5568,35 @@ const responderRebid = (
                     latestBid.call,
                     opponentCalledSuits,
                     partnerMadeDirectMichaelsCall,
+                    latestBid.call,
                 );
+            }
+
+            if (firstBid.call === "2D" &&
+                ownOpening === firstBid &&
+                latestBid.player === firstBid.player &&
+                latestBid.call === "4D" &&
+                lastAction?.call === "4D") {
+                const partnerRaise = ownBids.find(
+                    (entry) => entry.player === player && entry.call === "3D",
+                );
+                const openingIndex = auction.indexOf(firstBid);
+                const partnerRaiseIndex = partnerRaise === undefined
+                    ? -1
+                    : auction.indexOf(partnerRaise);
+                const inviteIndex = auction.indexOf(latestBid);
+                const directWeakTwoRaise = partnerRaise !== undefined &&
+                    partnerRaiseIndex > openingIndex &&
+                    auction.slice(openingIndex + 1, partnerRaiseIndex)
+                        .every((entry) => entry.call === "P") &&
+                    !auction.slice(partnerRaiseIndex + 1, inviteIndex)
+                        .some((entry) =>
+                            isBid(entry.call) &&
+                            !samePartnership(entry.player, firstBid.player),
+                        );
+                if (directWeakTwoRaise) {
+                    return responderRebidAfterWeakTwo(hand, "diamonds", "3D", "4D");
+                }
             }
 
             if (ownOpening === firstBid && ownOpening.player === player && ownBids.length >= 2) {
@@ -4912,12 +5607,26 @@ const responderRebid = (
             }
 
             if (ownOpening.player !== player) {
-                return respondToPartnerOvercall(
-                    hand,
-                    firstBid.call,
-                    latestBid.call,
-                    opponentCalledSuits,
-                    partnerMadeDirectMichaelsCall,
+                if (latestBid.player === player && priorWeakTwoResponse !== undefined) {
+                    return call(
+                        "P",
+                        `Pass after already responding to partner's weak-two opening (${priorWeakTwoResponse.call}).`,
+                    );
+                }
+                if (ownOpening !== firstBid &&
+                    isNaturalSuitOvercall(firstBid.call, ownOpening.call)) {
+                    return respondToPartnerOvercall(
+                        hand,
+                        firstBid.call,
+                        latestBid.call,
+                        opponentCalledSuits,
+                        partnerMadeDirectMichaelsCall,
+                        latestBid.call,
+                    );
+                }
+                return call(
+                    "P",
+                    "Pass after partner's opening continuation; it is not a natural overcall to raise.",
                 );
             }
             return continueUncontestedAuction(hand, player, ownBids, ownBids);
@@ -4934,10 +5643,20 @@ const responderRebid = (
                     return openerAfterNegativeDouble(hand, firstBid.call, opponentBid.call);
                 }
                 if (ownBids.length >= 2) {
-                    const partnerAction = lastOwnAction?.call;
-                    if (partnerAction !== undefined && isBid(partnerAction)) {
-                        return openerRebid(hand, firstBid.call, partnerAction);
+                    const partnerResponse = ownBids.find(
+                        (entry) => entry.player === partnerOf(player),
+                    );
+                    const openingSuit = suitForCall(firstBid.call);
+                    if (firstBid.call === "2D" &&
+                        openingSuit === "diamonds" &&
+                        partnerResponse?.call === "3D") {
+                        return call(
+                            "P",
+                            "Pass because an opposing contract interrupts the defined weak-two invitation sequence.",
+                            "inferred",
+                        );
                     }
+                    return call("P", "Pass after partner's response when competition prevents a natural rebid.");
                 }
                 return openerAfterCompetitivePass(hand, firstBid.call, opponentBid.call);
             }
@@ -4945,7 +5664,13 @@ const responderRebid = (
             const openingLevel = Number(firstBid.call[0]);
             const openingSuit = suitForCall(firstBid.call);
             const opposingSuit = suitForCall(opponentBid.call);
-            if (openingLevel === 2 && openingSuit !== null) {
+            if (openingLevel === 2 && firstBid.call !== "2C" && openingSuit !== null) {
+                if (priorWeakTwoResponse !== undefined) {
+                    return call(
+                        "P",
+                        `Pass after already responding to partner's weak-two opening (${priorWeakTwoResponse.call}).`,
+                    );
+                }
                 return respondToWeakTwoOpening(hand, firstBid.call, opponentBid.call);
             }
             if (openingLevel === 1 && openingSuit !== null) {
@@ -5043,6 +5768,14 @@ const suggestNextCallInState = (
             `The public auction implies ${player} has ${rangeDescription} HCP, but this hand has ${ownHcp}.`,
         );
     }
+    const ownFacts = extractAuctionHandFacts(hand);
+    for (const constraint of state.publicConstraints[player]) {
+        if (!evaluateAuctionHandConstraint(ownFacts, constraint)) {
+            return unsupported(
+                `The public auction's stated hand meanings for ${player} conflict with this hand.`,
+            );
+        }
+    }
     const ownShapeRange = state.shapeRanges[player];
     if (ownShapeRange.balanced !== null && isBalanced(hand) !== ownShapeRange.balanced) {
         return unsupported(
@@ -5070,16 +5803,31 @@ const suggestNextCallInState = (
             (context.isCompetitive || !samePartnership(player, opening.player))
             ? matched(responderRebid(hand, opening.call, "P", "P", context))
             : notApplicable(),
-        () => opening?.call === "1NT" && context.bids[1]?.call === "4C"
+        () => opening?.call === "1NT" &&
+            !context.isCompetitive &&
+            player === opening.player &&
+            context.bids[1]?.call === "4C"
             ? matched(responderRebid(hand, opening.call, "P", "P", context))
             : notApplicable(),
-        () => opening !== undefined && context.bids.length === 1
+        () => opening !== undefined &&
+            !context.isCompetitive &&
+            player === partnerOf(opening.player) &&
+            context.bids.length === 1
             ? matched(responseToOpening(hand, opening.call))
             : notApplicable(),
-        () => opening !== undefined && context.bids.length === 2
+        () => opening !== undefined &&
+            !context.isCompetitive &&
+            player === opening.player &&
+            context.bids.length === 2 &&
+            context.bids[1]?.player === partnerOf(opening.player)
             ? matched(openerRebid(hand, opening.call, context.bids[1]?.call ?? "P"))
             : notApplicable(),
-        () => opening !== undefined && context.bids.length === 3
+        () => opening !== undefined &&
+            !context.isCompetitive &&
+            player === partnerOf(opening.player) &&
+            context.bids.length === 3 &&
+            context.bids[1]?.player === partnerOf(opening.player) &&
+            context.bids[2]?.player === opening.player
             ? matched(responderRebid(
                 hand,
                 opening.call,
@@ -5327,51 +6075,61 @@ const suggestNextCallInState = (
     const validateCandidateConstraints = (candidate: AuctionDecision): AuctionDecision => {
         if (candidate.kind !== "call") return candidate;
 
-        const nextCall: PublicAuctionCall = { player, call: candidate.call };
-        const declaredHcpRange = publicHcpRangeForCall(state.calls, nextCall);
-        const mergedHcpRange = declaredHcpRange === null
-            ? state.hcpRanges[player]
-            : mergeHcpRange(state.hcpRanges[player], declaredHcpRange);
-        let issue: string | null = null;
-        if (declaredHcpRange !== null && mergedHcpRange === null) {
-            issue = "its HCP meaning conflicts with earlier public calls";
-        } else if (mergedHcpRange !== null &&
-            ((mergedHcpRange.lowerBound !== null && ownHcp < mergedHcpRange.lowerBound) ||
-                (mergedHcpRange.upperBound !== null && ownHcp > mergedHcpRange.upperBound))) {
-            issue = `its HCP meaning does not include this hand's ${ownHcp} HCP`;
-        }
-
-        if (issue === null && isBid(candidate.call)) {
-            const declaration = publicShapeDeclarationForCall(
-                state.calls,
-                { player, call: candidate.call },
-            );
-            if (declaration !== null) {
-                const mergedShapeRange = mergeShapeRange(ownShapeRange, declaration);
-                if (mergedShapeRange === null) {
-                    issue = "its suit-length or shape meaning conflicts with earlier public calls";
-                } else if (mergedShapeRange.balanced !== null &&
-                    isBalanced(hand) !== mergedShapeRange.balanced) {
-                    issue = "its balanced-hand meaning does not match this hand";
-                } else {
-                    for (const suit of SUITS) {
-                        const length = suitLength(hand, suit);
-                        const range = mergedShapeRange.suitLengths[suit];
-                        if (length < range.lowerBound || length > range.upperBound) {
-                            issue = `its ${suit} length meaning does not match this hand`;
-                            break;
-                        }
-                    }
-                }
+        const callIssue = (callValue: AuctionCallValue): string | null => {
+            const nextCall: PublicAuctionCall = { player, call: callValue };
+            const meaning = auctionCallMeaning(context, nextCall);
+            const constraints = meaning.constraint === null
+                ? state.publicConstraints[player]
+                : [...state.publicConstraints[player], meaning.constraint];
+            const combinedConstraint = allConstraints(constraints);
+            const mergedHcpRange = meaning.hcpRange === null
+                ? ownHcpRange
+                : mergeHcpRange(ownHcpRange, meaning.hcpRange);
+            if (meaning.hcpRange !== null && mergedHcpRange === null) {
+                return "its HCP meaning conflicts with earlier public calls";
             }
-        }
+            const mergedShapeRange = meaning.shapeDeclaration === null
+                ? ownShapeRange
+                : mergeShapeRange(ownShapeRange, meaning.shapeDeclaration);
+            if (mergedShapeRange === null) {
+                return "its suit-length or shape meaning conflicts with earlier calls";
+            }
+            if (!constraintHasPossibleHcp(
+                mergedHcpRange,
+                combinedConstraint,
+                mergedShapeRange,
+            )) {
+                return "its meaning conflicts with the hand constraints established by earlier calls";
+            }
+            if (meaning.constraint !== null &&
+                !evaluateAuctionHandConstraint(ownFacts, meaning.constraint)) {
+                return `its public meaning does not include this hand's ${ownHcp} HCP and shape`;
+            }
+            return null;
+        };
+
+        const issue = callIssue(candidate.call);
 
         if (issue === null) return candidate;
         if (!context.obligation.mustContinue && isLegalCall(player, "P", auction)) {
-            return call("P", `Pass instead of ${candidate.call}; ${issue}.`, "inferred", "judgment");
+            if (callIssue("P") === null) {
+                return call("P", `Pass instead of ${candidate.call}; ${issue}.`, "inferred", "judgment");
+            }
         }
         return unsupported(`Cannot recommend ${candidate.call}: ${issue}.`);
     };
+
+    const configuredChoice = auctionChoiceDecision(hand, context);
+    if (configuredChoice !== undefined) {
+        if (configuredChoice.kind !== "call") return configuredChoice;
+        if (!isLegalCall(player, configuredChoice.call, auction) ||
+            (configuredChoice.call === "P" && context.obligation.mustContinue)) {
+            return unsupported(
+                `Auction choice rule returned ${configuredChoice.call}, which is not legal for the current obligation.`,
+            );
+        }
+        return validateCandidateConstraints(configuredChoice);
+    }
 
     const fallbackDecision = (cause: string): AuctionDecision => {
         const points = highCardPoints(hand);
