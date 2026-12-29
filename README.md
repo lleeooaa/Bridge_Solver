@@ -36,11 +36,17 @@ at least 4 more HCP in that suit overrides the rank preference; that exception i
 **Inferred**. Competitive natural suit responses exclude suits already bid by opponents, with
 cue-bids handled as separate actions.
 
-When an opponent makes a contract overcall before responder's first call, the engine checks legal
-natural opening responses before using competitive-only handling. Over a 1NT opening, it can skip
-blocked or artificial responses and still choose a natural 3NT with the system's 10-15 HCP
-balanced range. Two-level suit calls over 1NT remain Reverse Cappelletti; three-level suit calls
-are treated as natural overcalls.
+When an opponent makes a natural suit overcall before responder's first call to a major opening,
+the engine prefers an available natural fit or suit response. A five-card new suit at the two level
+is treated as an inferred, non-forcing free bid with 8+ HCP; natural notrump responses require a
+balanced hand and a stopper in the overcall suit. Competitive interference does not inherit the
+uncontested forcing-1NT or 2/1 game-force meanings. Advancer routing uses the full call history,
+including passes; constructive simple raises show 6-10 HCP, while weak jump raises show 0-5 HCP.
+The engine passes over partner's game unless a forcing or slam obligation remains.
+
+Over a 1NT opening, the engine can skip blocked or artificial responses and still choose a natural
+3NT with the system's 10-15 HCP balanced range. Two-level suit calls over 1NT remain Reverse
+Cappelletti; three-level suit calls are treated as natural overcalls.
 
 The shared HCP threshold layer combines the current bidder's HCP with partner's public range to
 guide continued game, slam, or grand-slam exploration. Invitations require both range bounds:

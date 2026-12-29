@@ -370,6 +370,91 @@ describe("auction generation", () => {
             });
         });
 
+        it("prefers a natural competitive suit response over forcing 1NT", () => {
+            const west = hand("873.32.765.AKJ85");
+            const auction: PublicAuctionCall[] = [
+                { player: "North", call: "P" },
+                { player: "East", call: "1H" },
+                { player: "South", call: "1S" },
+            ];
+
+            expect(suggestNextCall(west, "West", auction)).toMatchObject({
+                kind: "call",
+                call: "2C",
+                basis: "inferred",
+                explanation: expect.stringMatching(/non-forcing/i),
+            });
+
+            const state = replayAuction([
+                ...auction,
+                { player: "West", call: "2C" },
+            ]);
+            expect(state.partnerships.EW.force).toBeNull();
+            expect(state.hcpRanges.West).toMatchObject({
+                lowerBound: 8,
+            });
+            expect(state.shapeRanges.West.suitLengths.clubs).toMatchObject({
+                lowerBound: 5,
+            });
+
+            const balancedResponder = hand("K32.Q2.J432.QJ32");
+            expect(suggestNextCall(balancedResponder, "West", auction)).toMatchObject({
+                kind: "call",
+                call: "1NT",
+            });
+            const naturalNotrumpState = replayAuction([
+                ...auction,
+                { player: "West", call: "1NT" },
+            ]);
+            expect(naturalNotrumpState.partnerships.EW.force).toBeNull();
+            expect(naturalNotrumpState.shapeRanges.West.balanced).toBe(true);
+        });
+
+        it("routes an advancer after their earlier pass and makes a constructive simple raise", () => {
+            expect(suggestNextCall(hand("J962.8.AT92.QT32"), "North", [
+                { player: "North", call: "P" },
+                { player: "East", call: "1H" },
+                { player: "South", call: "1S" },
+                { player: "West", call: "2C" },
+            ])).toMatchObject({
+                kind: "call",
+                call: "2S",
+            });
+        });
+
+        it("can show delayed support after passing over partner's natural overcall", () => {
+            expect(suggestNextCall(hand("J962.8.AT92.QT32"), "North", [
+                { player: "East", call: "1H" },
+                { player: "South", call: "1S" },
+                { player: "West", call: "2C" },
+                { player: "North", call: "P" },
+                { player: "East", call: "2H" },
+                { player: "South", call: "2S" },
+                { player: "West", call: "P" },
+            ])).toMatchObject({
+                kind: "call",
+                call: "3S",
+            });
+        });
+
+        it("passes over partner's reached game when no forcing obligation remains", () => {
+            expect(suggestNextCall(hand("AKQ54.JT9.QJ83.7"), "South", [
+                { player: "North", call: "P" },
+                { player: "East", call: "1H" },
+                { player: "South", call: "1S" },
+                { player: "West", call: "1NT" },
+                { player: "North", call: "P" },
+                { player: "East", call: "2H" },
+                { player: "South", call: "2S" },
+                { player: "West", call: "P" },
+                { player: "North", call: "4S" },
+                { player: "East", call: "P" },
+            ])).toMatchObject({
+                kind: "call",
+                call: "P",
+            });
+        });
+
         it("responds to takeout doubles and continues after partner's response", () => {
             expect(suggestNextCall(hand("KQ32.A32.432.432"), "West", [
                 { player: "North", call: "1H" },
