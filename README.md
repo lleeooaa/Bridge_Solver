@@ -48,6 +48,13 @@ immediately. The engine does not invent HCP ranges for calls whose meanings are 
 natural descriptions and active convention responses may be completed before the threshold
 continuation.
 
+The shared auction state also records opening-pass HCP limits and conservative suit-length or
+balanced-hand constraints for supported natural calls. Before recommending a call, the engine
+checks the current hand against that player's earlier public constraints and checks that the
+proposed call's public meaning fits the hand. Competitive continuations distinguish the original
+overcaller, their partner, and an opponent's raise; unsupported or contradictory histories are
+reported rather than reinterpreted as a different convention.
+
 This is not an exhaustive bidding-system interpreter: less common continuations, unresolved
 hand-shape ties, and defenses that depend on an opponent's undisclosed agreements may be reported
 as unsupported or ambiguous rather than guessed. Vulnerability is retained as board context but
