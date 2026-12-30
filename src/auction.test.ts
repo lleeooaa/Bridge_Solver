@@ -1108,16 +1108,27 @@ describe("auction generation", () => {
         });
 
         it("uses Fourth Suit Forcing after three natural suits have been bid", () => {
-            expect(suggestNextCall(hand("AK32.KQ32.AK32.2"), "South", [
+            const auction: PublicAuctionCall[] = [
                 { player: "North", call: "1D" },
                 { player: "East", call: "P" },
                 { player: "South", call: "1H" },
                 { player: "West", call: "P" },
                 { player: "North", call: "1S" },
                 { player: "East", call: "P" },
-            ])).toMatchObject({
+            ];
+            expect(suggestNextCall(hand("AK32.KQ32.AK32.2"), "South", auction)).toMatchObject({
                 kind: "call",
                 call: "2C",
+            });
+
+            const state = replayAuction([...auction, { player: "South", call: "2C" }]);
+            expect(state.partnerships.NS.force).toMatchObject({
+                kind: "game",
+                source: { player: "South", call: "2C" },
+            });
+            expect(state.partnerships.NS.inquiry).toMatchObject({
+                kind: "fourth-suit-forcing",
+                responder: "North",
             });
         });
 
@@ -1479,6 +1490,58 @@ describe("auction generation", () => {
             { player: "South", call: "2S" },
         ]);
         expect(answered.partnerships.NS.inquiry).toBeNull();
+    });
+
+    it("answers a fourth-suit inquiry within an existing 2/1 force and does not replay it", () => {
+        const eastHand = hand("KQ32.KJ2.AQ32.32");
+        const westHand = hand("KQ32.AJ3.32.KJ32");
+        const auctionBeforeInquiry: PublicAuctionCall[] = [
+            { player: "North", call: "P" },
+            { player: "East", call: "1D" },
+            { player: "South", call: "P" },
+            { player: "West", call: "2C" },
+            { player: "North", call: "P" },
+            { player: "East", call: "2S" },
+            { player: "South", call: "P" },
+        ];
+
+        expect(suggestNextCall(westHand, "West", replayAuction(auctionBeforeInquiry))).toMatchObject({
+            kind: "call",
+            call: "3H",
+        });
+
+        const awaitingAnswer = replayAuction([
+            ...auctionBeforeInquiry,
+            { player: "West", call: "3H" },
+            { player: "North", call: "P" },
+        ]);
+        expect(awaitingAnswer.partnerships.EW.force).toMatchObject({
+            kind: "game",
+            source: { player: "West", call: "2C" },
+        });
+        expect(awaitingAnswer.partnerships.EW.inquiry).toMatchObject({
+            kind: "fourth-suit-forcing",
+            source: { player: "West", call: "3H" },
+            responder: "East",
+        });
+        expect(suggestNextCall(eastHand, "East", awaitingAnswer)).toMatchObject({
+            kind: "call",
+            call: "3NT",
+        });
+
+        const afterAnswer = replayAuction([
+            ...auctionBeforeInquiry,
+            { player: "West", call: "3H" },
+            { player: "North", call: "P" },
+            { player: "East", call: "3NT" },
+            { player: "South", call: "P" },
+        ]);
+        expect(afterAnswer.partnerships.EW.inquiry).toBeNull();
+        expect(afterAnswer.partnerships.EW.force).toBeNull();
+        expect(suggestNextCall(westHand, "West", afterAnswer)).toMatchObject({
+            kind: "call",
+            call: "P",
+        });
     });
 
     it("generates a complete uncontested sequence from a full deal", () => {

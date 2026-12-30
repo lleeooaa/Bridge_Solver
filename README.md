@@ -25,6 +25,10 @@ and Lightner doubles. It also handles natural overcalls, takeout and negative do
 responses, and cue-bid control continuations. Calls based on a general-bridge supplement are
 marked **Inferred**.
 
+Game forces and convention inquiries are tracked separately. A fourth-suit or new-minor inquiry is
+answered only by its designated partner while pending; after the reply, it is cleared and cannot be
+replayed, and it does not replace an already-active game force.
+
 Competitive force tracking distinguishes the advancer's new-suit response from the original
 overcaller's rebid: a one-level new suit forces one round, a new suit at the three level or higher
 below game is game-forcing, and a two-level new suit is non-forcing. Rebidding the original

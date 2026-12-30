@@ -1803,6 +1803,49 @@ export const createAuctionState = (dealer: Direction): AuctionState => ({
     publicConstraints: createEmptyPublicConstraints(),
 });
 
+const fourthSuitResponseForCall = (
+    state: AuctionState,
+    source: ContractAuctionCall,
+): {
+    readonly previousBids: readonly ContractAuctionCall[];
+    readonly oneRoundException: boolean;
+} | null => {
+    const teamBids = state.bids.filter((entry) =>
+        samePartnership(entry.player, source.player),
+    );
+    const previousBids = teamBids.slice(-3);
+    const previousSuits = previousBids.map((entry) => suitForCall(entry.call));
+    const fourthSuit = suitForCall(source.call);
+    const firstTeamBid = teamBids[0];
+    if (firstTeamBid === undefined ||
+        teamBids.length !== 3 ||
+        Number(firstTeamBid.call[0]) !== 1 ||
+        suitForCall(firstTeamBid.call) === null ||
+        previousBids.length !== 3 ||
+        previousSuits.some((suit) => suit === null) ||
+        new Set(previousSuits).size !== 3 ||
+        fourthSuit === null ||
+        previousSuits.includes(fourthSuit)) {
+        return null;
+    }
+
+    const firstTeamBidIndex = state.calls.indexOf(firstTeamBid);
+    if (firstTeamBidIndex < 0 ||
+        state.calls.slice(firstTeamBidIndex + 1).some(
+            (entry) => !samePartnership(entry.player, source.player) && entry.call !== "P",
+        )) {
+        return null;
+    }
+
+    return {
+        previousBids,
+        oneRoundException: previousBids[0]?.call === "1C" &&
+            previousBids[1]?.call === "1D" &&
+            previousBids[2]?.call === "1H" &&
+            source.call === "1S",
+    };
+};
+
 const deriveForceFromCall = (
     state: AuctionState,
     source: ContractAuctionCall,
@@ -1847,6 +1890,19 @@ const deriveForceFromCall = (
         return null;
     }
 
+    const fourthSuitResponse = fourthSuitResponseForCall(state, source);
+    if (fourthSuitResponse !== null) {
+        if (fourthSuitResponse.oneRoundException) {
+            return {
+                kind: "one-round",
+                source,
+                responder: opening.player,
+                competitivePassAllowed: false,
+            };
+        }
+        return { kind: "game", source, responder: null, competitivePassAllowed: false };
+    }
+
     if (opening.player === source.player ||
         state.bids.some((entry) =>
             samePartnership(entry.player, opening.player) && entry.player !== opening.player,
@@ -1858,22 +1914,6 @@ const deriveForceFromCall = (
     const hasOpponentInterference = state.bids.some(
         (entry) => !samePartnership(entry.player, opening.player),
     );
-    const partnershipBids = state.bids.filter((entry) =>
-        samePartnership(entry.player, source.player),
-    );
-    const precedingPartnershipBids = partnershipBids.slice(-3);
-    const precedingSuitCalls = precedingPartnershipBids.map((entry) => suitForCall(entry.call));
-    const isFourthSuitResponse = !hasOpponentInterference &&
-        precedingPartnershipBids.length === 3 &&
-        precedingSuitCalls.every((suit) => suit !== null) &&
-        new Set(precedingSuitCalls).size === 3 &&
-        responseSuit !== null &&
-        !precedingSuitCalls.includes(responseSuit);
-    const isOneRoundFourthSuitResponse = isFourthSuitResponse &&
-        precedingPartnershipBids[0]?.call === "1C" &&
-        precedingPartnershipBids[1]?.call === "1D" &&
-        precedingPartnershipBids[2]?.call === "1H" &&
-        source.call === "1S";
     const isWeakJumpShift = !hasOpponentInterference &&
         opening.call === "1H" &&
         source.call === "2S";
@@ -1890,8 +1930,7 @@ const deriveForceFromCall = (
             (openingSuit === "spades" && source.call === "3H") ||
             source.call === "4C" || source.call === "4D");
 
-    if (isTwoOverOne || isStrongMinorTwoOverOne || isJacobyTwoNotrump || isSplinter ||
-        (isFourthSuitResponse && !isOneRoundFourthSuitResponse)) {
+    if (isTwoOverOne || isStrongMinorTwoOverOne || isJacobyTwoNotrump || isSplinter) {
         return { kind: "game", source, responder: null, competitivePassAllowed: false };
     }
 
@@ -1905,8 +1944,7 @@ const deriveForceFromCall = (
     const isWeakTwoNewSuit = openingLevel === 2 && openingSuit !== null &&
         responseSuit !== null && responseSuit !== openingSuit;
 
-    if (isNewSuitResponse || isForcingOneNotrump || isInvertedMinorRaise || isWeakTwoNewSuit ||
-        isOneRoundFourthSuitResponse) {
+    if (isNewSuitResponse || isForcingOneNotrump || isInvertedMinorRaise || isWeakTwoNewSuit) {
         return {
             kind: "one-round",
             source,
@@ -2000,14 +2038,7 @@ const deriveInquiryKind = (
         ((lastTeamBid.call === "4H" && previousTeamBid.call === "4D") ||
             (lastTeamBid.call === "4S" && previousTeamBid.call === "4H"));
     const isKeycardInquiry = source.call === "4NT" && (hasAgreedSuit || completedTexasTransfer);
-    const recentTeamBids = teamBids.slice(-3);
-    const isFourthSuitInquiry = !isGameContract(source.call) &&
-        suitForCall(source.call) !== null &&
-        recentTeamBids.length === 3 &&
-        new Set(recentTeamBids.map((entry) => suitForCall(entry.call)).filter(
-            (suit): suit is Suit => suit !== null,
-        )).size === 3 &&
-        !recentTeamBids.some((entry) => suitForCall(entry.call) === suitForCall(source.call));
+    const isFourthSuitInquiry = fourthSuitResponseForCall(state, source) !== null;
     const newMinor = suitForCall(source.call);
     const isNewMinorInquiry = (newMinor === "clubs" || newMinor === "diamonds") &&
         teamBids.length >= 3 &&
@@ -4307,14 +4338,27 @@ const responderRebid = (
         return unsupported("4NT has no agreed trump suit or recognized quantitative context.");
     };
 
+    const partnershipBidsBeforeInquiry = (
+        bids: readonly ContractAuctionCall[],
+        source: ContractAuctionCall,
+    ): readonly ContractAuctionCall[] => {
+        const sourceIndex = bids.indexOf(source);
+        if (sourceIndex < 0) return [];
+        return bids.slice(0, sourceIndex).filter(
+            (entry) => samePartnership(entry.player, source.player),
+        );
+    };
+
     const answerNewMinorForcing = (
         hand: Readonly<Record<Suit, readonly Rank[]>>,
-        bids: readonly (PublicAuctionCall & { readonly call: ContractBid })[],
+        bids: readonly ContractAuctionCall[],
+        source: ContractAuctionCall,
     ): AuctionDecision => {
-        const opening = bids[0]?.call;
-        const response = bids[1]?.call;
-        const openerRebidCall = bids[2]?.call;
-        const forceCall = bids[3]?.call;
+        const priorBids = partnershipBidsBeforeInquiry(bids, source).slice(-3);
+        const opening = priorBids[0]?.call;
+        const response = priorBids[1]?.call;
+        const openerRebidCall = priorBids[2]?.call;
+        const forceCall = source.call;
         if (opening === undefined || response === undefined || openerRebidCall === undefined || forceCall === undefined) {
             return unsupported("The New Minor Forcing auction is incomplete.");
         }
@@ -4367,12 +4411,14 @@ const responderRebid = (
 
     const answerFourthSuitForcing = (
         hand: Readonly<Record<Suit, readonly Rank[]>>,
-        bids: readonly (PublicAuctionCall & { readonly call: ContractBid })[],
+        bids: readonly ContractAuctionCall[],
+        source: ContractAuctionCall,
     ): AuctionDecision => {
-        const openingSuit = bids[0] === undefined ? null : suitForCall(bids[0].call);
-        const responseSuit = bids[1] === undefined ? null : suitForCall(bids[1].call);
-        const forceSuit = bids[3] === undefined ? null : suitForCall(bids[3].call);
-        const currentBid = bids[3]?.call;
+        const priorBids = partnershipBidsBeforeInquiry(bids, source).slice(-3);
+        const openingSuit = priorBids[0] === undefined ? null : suitForCall(priorBids[0].call);
+        const responseSuit = priorBids[1] === undefined ? null : suitForCall(priorBids[1].call);
+        const forceSuit = suitForCall(source.call);
+        const currentBid = source.call;
         if (openingSuit === null || responseSuit === null || forceSuit === null || currentBid === undefined) {
             return unsupported("The Fourth Suit Forcing auction is incomplete.");
         }
@@ -4406,7 +4452,9 @@ const responderRebid = (
             if (bid !== null) return call(bid, `Show a five-card ${sideSuit.suit} suit after Fourth Suit Forcing.`);
         }
 
-        const openingRebidSuit = suitForCall(bids[2]?.call ?? "1NT");
+        const openingRebidSuit = priorBids[2] === undefined
+            ? null
+            : suitForCall(priorBids[2].call);
         if (openingRebidSuit !== null) {
             const bid = minimumLegalBid(openingRebidSuit, currentBid, 2);
             if (bid !== null) {
@@ -4414,34 +4462,6 @@ const responderRebid = (
             }
         }
         return unsupported("The opener cannot show support, a safe stopper, or a further natural suit after Fourth Suit Forcing.");
-    };
-
-    const isNewMinorForcingAuction = (
-        bids: readonly (PublicAuctionCall & { readonly call: ContractBid })[],
-    ): boolean => {
-        if (bids.length < 4) return false;
-        const openingSuit = bids[0] === undefined ? null : suitForCall(bids[0].call);
-        const responseSuit = bids[1] === undefined ? null : suitForCall(bids[1].call);
-        const openerCall = bids[2]?.call;
-        const forceSuit = bids[3] === undefined ? null : suitForCall(bids[3].call);
-        if (openingSuit === null || responseSuit === null || forceSuit === null || openerCall === undefined) return false;
-        const openerSuit = suitForCall(openerCall);
-        const newMinor = forceSuit === "clubs" || forceSuit === "diamonds";
-        const isPosition = openerCall === "1NT" || openerCall === "2NT" ||
-            (openerSuit === openingSuit && Number(openerCall[0]) === 2);
-        return newMinor && isPosition &&
-            forceSuit !== openingSuit && forceSuit !== responseSuit && forceSuit !== openerSuit;
-    };
-
-    const isFourthSuitForcingAuction = (
-        bids: readonly (PublicAuctionCall & { readonly call: ContractBid })[],
-    ): boolean => {
-        if (bids.length < 4) return false;
-        const firstThree = bids.slice(0, 3).map((entry) => suitForCall(entry.call));
-        const fourth = bids[3] === undefined ? null : suitForCall(bids[3].call);
-        if (fourth === null || firstThree.some((suit) => suit === null)) return false;
-        const named = new Set(firstThree);
-        return named.size === 3 && !named.has(fourth);
     };
 
     const continueUncontestedAuction = (
@@ -4452,6 +4472,32 @@ const responderRebid = (
     ): AuctionDecision => {
         const latest = bids[bids.length - 1];
         if (latest === undefined) return suggestOpeningCall(hand);
+
+        const partnershipBids = bids.filter((entry) =>
+            samePartnership(entry.player, player),
+        );
+        const previousPartnershipBids = partnershipBids.slice(-3);
+        const firstPreviousBid = previousPartnershipBids[0];
+        const secondPreviousBid = previousPartnershipBids[1];
+        const thirdPreviousBid = previousPartnershipBids[2];
+        const previousSuits = previousPartnershipBids.map((entry) => suitForCall(entry.call));
+        if (partnershipBids.length === 3 &&
+            firstPreviousBid !== undefined &&
+            secondPreviousBid !== undefined &&
+            thirdPreviousBid !== undefined &&
+            firstPreviousBid.player === thirdPreviousBid.player &&
+            secondPreviousBid.player === player &&
+            Number(firstPreviousBid.call[0]) === 1 &&
+            previousSuits.every((suit) => suit !== null) &&
+            new Set(previousSuits).size === 3) {
+            const forcingConvention = responderForcingConvention(
+                hand,
+                firstPreviousBid.call,
+                secondPreviousBid.call,
+                thirdPreviousBid.call,
+            );
+            if (forcingConvention !== null) return forcingConvention;
+        }
 
         const openingBid = bids[0];
         const staymanBid = bids[1];
@@ -4496,13 +4542,6 @@ const responderRebid = (
                 }
                 return call("P", "Stop at the five-level because the RKCB response does not establish a safe slam.");
             }
-        }
-
-        if (bids.length >= 4 && isNewMinorForcingAuction(bids)) {
-            return answerNewMinorForcing(hand, bids);
-        }
-        if (bids.length >= 4 && isFourthSuitForcingAuction(bids)) {
-            return answerFourthSuitForcing(hand, bids);
         }
 
         if (isGameOrHigher(latest.call)) {
@@ -6767,6 +6806,16 @@ const responderRebid = (
         const opening = context.opening;
         if (opening === undefined) {
             return unsupported("A competitive continuation requires an opening bid.");
+        }
+        const inquiry = context.state.partnerships[partnershipFor(context.player)].inquiry;
+        if (context.obligation.kind === "answer" &&
+            inquiry?.responder === context.player) {
+            if (inquiry.kind === "new-minor-forcing") {
+                return answerNewMinorForcing(hand, context.bids, inquiry.source);
+            }
+            if (inquiry.kind === "fourth-suit-forcing") {
+                return answerFourthSuitForcing(hand, context.bids, inquiry.source);
+            }
         }
         if (context.isCompetitive || !samePartnership(context.player, opening.player)) {
             const naturalResponse = naturalFirstOpeningResponse(hand, context);
