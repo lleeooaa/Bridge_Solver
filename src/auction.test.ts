@@ -168,6 +168,11 @@ describe("2/1 auction opening rules", () => {
             call: "1H",
             basis: "inferred",
         });
+        expect(suggestOpeningCall(hand("J9876.AKQ32.A.32"))).toMatchObject({
+            kind: "call",
+            call: "1S",
+            basis: "handbook",
+        });
     });
 
     it("uses the approved five-card-major fallback when a balanced minor is unavailable", () => {
@@ -209,6 +214,31 @@ describe("LW handbook response alignment", () => {
         ])).toMatchObject({ kind: "call", call: "2C" });
     });
 
+    it("uses the sequence-specific 1D opener rebids", () => {
+        const openerHand = hand("J43.32.KQ32.AK32");
+
+        expect(suggestNextCall(openerHand, "North", [
+            { player: "North", call: "1D" },
+            { player: "East", call: "P" },
+            { player: "South", call: "1H" },
+            { player: "West", call: "P" },
+        ])).toMatchObject({ kind: "call", call: "2C", basis: "handbook" });
+
+        expect(suggestNextCall(openerHand, "North", [
+            { player: "North", call: "1D" },
+            { player: "East", call: "P" },
+            { player: "South", call: "1NT" },
+            { player: "West", call: "P" },
+        ])).toMatchObject({ kind: "call", call: "2C", basis: "handbook" });
+
+        expect(suggestNextCall(hand("AK72.KQ3.A8765.4"), "North", [
+            { player: "North", call: "1D" },
+            { player: "East", call: "P" },
+            { player: "South", call: "2C" },
+            { player: "West", call: "P" },
+        ])).toMatchObject({ kind: "call", call: "2D", basis: "handbook" });
+    });
+
     it("uses the documented Bergen ranges and weak jump shift after 1H", () => {
         expect(suggestNextCall(hand("Q32.K432.J32.K32"), "South", [
             { player: "North", call: "1H" },
@@ -224,13 +254,37 @@ describe("LW handbook response alignment", () => {
             { player: "North", call: "1H" },
             { player: "East", call: "P" },
         ])).toMatchObject({ kind: "call", call: "2S" });
+
+        expect(suggestNextCall(hand("KQ.KJ432.A32.432"), "North", [
+            { player: "North", call: "1H" },
+            { player: "East", call: "P" },
+            { player: "South", call: "2S" },
+            { player: "West", call: "P" },
+        ])).toMatchObject({ kind: "call", call: "P" });
     });
 
-    it("uses forcing 1NT with a five-card side suit after a major opening", () => {
+    it("bids 1S directly over 1H with four or more spades", () => {
         expect(suggestNextCall(hand("KQ987.32.A432.32"), "South", [
             { player: "North", call: "1H" },
             { player: "East", call: "P" },
-        ])).toMatchObject({ kind: "call", call: "1NT" });
+        ])).toMatchObject({ kind: "call", call: "1S", basis: "handbook" });
+
+        expect(suggestNextCall(hand("KQ32.32.AQ432.32"), "South", [
+            { player: "North", call: "1H" },
+            { player: "East", call: "P" },
+        ])).toMatchObject({ kind: "call", call: "1S", basis: "handbook" });
+
+        expect(suggestNextCall(hand("KQ32.J9876.32.32"), "South", [
+            { player: "North", call: "1H" },
+            { player: "East", call: "P" },
+        ])).toMatchObject({ kind: "call", call: "1S", basis: "handbook" });
+    });
+
+    it("accepts a four-card minor in a major-suit 2/1 response", () => {
+        expect(suggestNextCall(hand("J43.32.KQ32.AK32"), "South", [
+            { player: "North", call: "1H" },
+            { player: "East", call: "P" },
+        ])).toMatchObject({ kind: "call", call: "2C", basis: "handbook" });
     });
 
     it("applies the 1NT five-five major priorities and minor-suit Stayman", () => {
@@ -284,6 +338,8 @@ describe("LW handbook response alignment", () => {
         ]);
         expect(weakJumpShiftState.partnerships.NS.force).toBeNull();
         expect(weakJumpShiftState.hcpRanges.South).toEqual({ lowerBound: 4, upperBound: 8 });
+        expect(advanceAuctionState(weakJumpShiftState, { player: "North", call: "P" }).kind)
+            .toBe("valid");
     });
 
     it("answers a doubled weak two with Ogust rather than a Lebensohl relay", () => {
@@ -509,15 +565,22 @@ describe("auction generation", () => {
         });
     });
 
-    it("offers a 2/1 response as game-forcing and labels the general-system inference", () => {
+    it("offers a handbook 2/1 response as game-forcing", () => {
         expect(suggestNextCall(hand("KQ.AJ32.AKQ98.32"), "South", [
             { player: "North", call: "1S" },
             { player: "East", call: "P" },
         ])).toMatchObject({
             kind: "call",
             call: "2D",
-            basis: "inferred",
+            basis: "handbook",
         });
+    });
+
+    it("chooses 1S first on an equal five-five major response", () => {
+        expect(suggestNextCall(hand("J9876.AKQ32.A.32"), "South", [
+            { player: "North", call: "1C" },
+            { player: "East", call: "P" },
+        ])).toMatchObject({ kind: "call", call: "1S", basis: "handbook" });
     });
 
     it("uses fit-support points for major raises only after an eight-card fit is known", () => {
@@ -1426,6 +1489,101 @@ describe("auction generation", () => {
         expect(advanceAuctionState(state, { player: "North", call: "P" })).toMatchObject({
             kind: "invalid",
             message: expect.stringMatching(/forcing call or inquiry/i),
+        });
+    });
+
+    it("tracks opener reverses, jump new suits, and strong 2C continuations", () => {
+        expect(suggestNextCall(hand("432.432.432.5432"), "South", [
+            { player: "North", call: "2C" },
+            { player: "East", call: "P" },
+        ])).toMatchObject({ kind: "call", call: "2D", basis: "handbook" });
+
+        const reverse = replayAuction([
+            { player: "North", call: "1C" },
+            { player: "East", call: "P" },
+            { player: "South", call: "1S" },
+            { player: "West", call: "P" },
+            { player: "North", call: "2D" },
+            { player: "East", call: "P" },
+        ]);
+        expect(reverse.partnerships.NS.force).toMatchObject({
+            kind: "one-round",
+            source: { player: "North", call: "2D" },
+            responder: "South",
+        });
+        expect(advanceAuctionState(reverse, { player: "South", call: "P" })).toMatchObject({
+            kind: "invalid",
+            message: expect.stringMatching(/forcing call or inquiry/i),
+        });
+
+        const nonforcingNewSuit = replayAuction([
+            { player: "North", call: "1D" },
+            { player: "East", call: "P" },
+            { player: "South", call: "1S" },
+            { player: "West", call: "P" },
+            { player: "North", call: "2C" },
+            { player: "East", call: "P" },
+        ]);
+        expect(nonforcingNewSuit.partnerships.NS.force).toBeNull();
+        expect(advanceAuctionState(nonforcingNewSuit, { player: "South", call: "P" }).kind)
+            .toBe("valid");
+
+        const jumpNewSuit = replayAuction([
+            { player: "North", call: "1C" },
+            { player: "East", call: "P" },
+            { player: "South", call: "1D" },
+            { player: "West", call: "P" },
+            { player: "North", call: "3H" },
+            { player: "East", call: "P" },
+        ]);
+        expect(jumpNewSuit.partnerships.NS.force).toMatchObject({
+            kind: "game",
+            source: { player: "North", call: "3H" },
+            responder: null,
+        });
+
+        expect(replayAuction([
+            { player: "North", call: "2C" },
+            { player: "East", call: "P" },
+        ]).partnerships.NS.force).toMatchObject({
+            kind: "one-round",
+            responder: "South",
+        });
+
+        const waitingResponse = replayAuction([
+            { player: "North", call: "2C" },
+            { player: "East", call: "P" },
+            { player: "South", call: "2D" },
+            { player: "West", call: "P" },
+        ]);
+        expect(waitingResponse.partnerships.NS.force).toMatchObject({
+            kind: "one-round",
+            responder: "North",
+        });
+        const oneRoundContinuation = replayAuction([
+            { player: "North", call: "2C" },
+            { player: "East", call: "P" },
+            { player: "South", call: "2D" },
+            { player: "West", call: "P" },
+            { player: "North", call: "2H" },
+            { player: "East", call: "P" },
+        ]);
+        expect(oneRoundContinuation.partnerships.NS.force).toMatchObject({
+            kind: "one-round",
+            responder: "South",
+        });
+
+        const gameContinuation = replayAuction([
+            { player: "North", call: "2C" },
+            { player: "East", call: "P" },
+            { player: "South", call: "2H" },
+            { player: "West", call: "P" },
+            { player: "North", call: "2NT" },
+            { player: "East", call: "P" },
+        ]);
+        expect(gameContinuation.partnerships.NS.force).toMatchObject({
+            kind: "game",
+            responder: null,
         });
     });
 

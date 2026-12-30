@@ -35,16 +35,26 @@ artificial calls do not advance that count, and inverted-minor sequences are exe
 `1C-1H-1NT`, `2H` is a non-forcing sign-off with 6-9 HCP and five or more hearts; `2D` is
 artificial New Minor Forcing with 10+ HCP and does not promise diamonds.
 
-Competitive force tracking distinguishes the advancer's new-suit response from the original
-overcaller's rebid: a one-level new suit forces one round, a new suit at the three level or higher
-below game is game-forcing, and a two-level new suit is non-forcing. Rebidding the original
-overcall suit does not by itself create a game force.
+Over `1H`, responder bids `1S` directly with four or more spades, except for a qualifying weak
+jump shift `2S` (4-8 HCP and six or more spades). Major-suit 2/1 responses are game-forcing with
+13+ HCP; they show four or more cards except `1S-2H`, which shows five or more hearts. The
+sequence-specific `1D-1M-2C` rebid shows 12-18 HCP with four or more diamonds and clubs and is
+non-forcing; `1D-1NT-2C` shows 12-18 HCP with four or more clubs and is non-forcing. After
+`1D-2C`, opener's `2D` shows five or more diamonds.
 
-Equal-length natural suit choices bid four-card suits up the line and equal five-plus-card suits
-higher first. In major openings/responses, preempts, transfers, and natural overcalls, a suit with
-at least 4 more HCP in that suit overrides the rank preference; that exception is marked
-**Inferred**. Competitive natural suit responses exclude suits already bid by opponents, with
-cue-bids handled as separate actions.
+Constructive force tracking distinguishes opener rebids from responder calls: a reverse at the
+two level after a one-level response forces one round, while a jump new suit at the three level
+forces game. The strong `2C` opening requires a response; after `2C-2D`, opener's new-suit rebid
+forces one round and other rebids force game. Competitive force tracking separately distinguishes
+the advancer's new-suit response from the original overcaller's rebid: a one-level new suit forces
+one round, a new suit at the three level or higher below game is game-forcing, and a two-level new
+suit is non-forcing. Rebidding the original overcall suit does not by itself create a game force.
+
+Equal-length natural suit choices bid four-card suits up the line; equal five-card major openings
+and responses prefer spades. For other equal five-plus-card choices in major openings/responses,
+preempts, transfers, and natural overcalls, a suit with at least 4 more HCP in that suit may
+override rank preference; that exception is marked **Inferred**. Competitive natural suit
+responses exclude suits already bid by opponents, with cue-bids handled as separate actions.
 
 When an opponent makes a natural suit overcall before responder's first call to a major opening,
 the engine prefers an available natural fit or suit response. A five-card new suit at the two level
