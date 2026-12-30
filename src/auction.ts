@@ -288,6 +288,19 @@ const suitForCall = (value: AuctionCallValue): Suit | null => {
     }
 };
 
+const weakMajorSignoffSuit = (
+    openingCall: AuctionCallValue,
+    responseCall: AuctionCallValue,
+    openerCall: AuctionCallValue,
+): Suit | null => {
+    if ((openingCall !== "1C" && openingCall !== "1D") ||
+        (responseCall !== "1H" && responseCall !== "1S") ||
+        openerCall !== "1NT") {
+        return null;
+    }
+    return suitForCall(responseCall);
+};
+
 const isNaturalSuitOvercall = (opening: ContractBid, overcall: ContractBid): boolean => {
     const openingSuit = suitForCall(opening);
     const overcallSuit = suitForCall(overcall);
@@ -1330,6 +1343,25 @@ const publicHcpRangeForCall = (
     if (!isBid(entry.call)) return null;
     const entryBid: ContractAuctionCall = { player: entry.player, call: entry.call };
     if (previousBids.length === 0) return openingHcpRange(entryBid);
+    if (previousBids.length === 3) {
+        const opening = previousBids[0];
+        const response = previousBids[1];
+        const openerRebid = previousBids[2];
+        const signoffSuit = opening === undefined || response === undefined || openerRebid === undefined
+            ? null
+            : weakMajorSignoffSuit(opening.call, response.call, openerRebid.call);
+        const isUncontested = opening !== undefined &&
+            previousCalls.every((bid) =>
+                bid.call === "P" || samePartnership(bid.player, opening.player),
+            );
+        if (signoffSuit !== null &&
+            response?.player === entry.player &&
+            opening?.player === openerRebid?.player &&
+            entry.call === bidCall(2, signoffSuit) &&
+            isUncontested) {
+            return hcpRange(6, 9);
+        }
+    }
     if (isDirectUnusualVsUnusualResponse(previousBids, entry.player)) {
         return entryBid.call === "3NT" ? hcpRange(13, null) : hcpRange(6, 17);
     }
@@ -1394,7 +1426,7 @@ const mergeHcpRange = (
     return hcpRange(lowerBound, upperBound);
 };
 
-const publicShapeDeclarationForCall = (
+const basePublicShapeDeclarationForCall = (
     previousCalls: readonly PublicAuctionCall[],
     entry: ContractAuctionCall,
 ): AuctionShapeDeclaration | null => {
@@ -1421,13 +1453,13 @@ const publicShapeDeclarationForCall = (
         if (level === 2 && suit !== "clubs") {
             return {
                 balanced: false,
-                suitLengths: { [suit]: suitLengthRange(6, 6) },
+                suitLengths: { [suit]: minimumSuitLengthRange(6) },
             };
         }
         if (level === 3) {
             return {
                 balanced: false,
-                suitLengths: { [suit]: suitLengthRange(7, 7) },
+                suitLengths: { [suit]: minimumSuitLengthRange(7) },
             };
         }
         return null;
@@ -1690,6 +1722,237 @@ const publicShapeDeclarationForCall = (
                     ? level === 1 ? 4 : level === 2 ? 5 : 6
                     : level <= 2 ? 4 : 5,
             ),
+        },
+    };
+};
+
+interface NaturalSuitCallTrace {
+    readonly firstMinimum: number;
+    count: number;
+}
+
+const isInvertedMinorSequenceForSuit = (
+    previousCalls: readonly PublicAuctionCall[],
+    suit: Suit,
+): boolean => {
+    const previousBids = previousCalls.filter(
+        (bid): bid is ContractAuctionCall => isBid(bid.call),
+    );
+    const opening = previousBids[0];
+    const openingSuit = opening === undefined ? null : suitForCall(opening.call);
+    if (opening === undefined ||
+        (openingSuit !== "clubs" && openingSuit !== "diamonds") ||
+        openingSuit !== suit) {
+        return false;
+    }
+    const firstPartnerBid = previousBids.find(
+        (bid) => samePartnership(bid.player, opening.player) && bid.player !== opening.player,
+    );
+    if (firstPartnerBid?.call !== bidCall(2, openingSuit)) return false;
+    const openingIndex = previousCalls.indexOf(opening);
+    const responseIndex = previousCalls.indexOf(firstPartnerBid);
+    return !previousCalls.slice(openingIndex + 1, responseIndex).some(
+        (bid) => bid.call !== "P" && !samePartnership(bid.player, opening.player),
+    );
+};
+
+const isFourthSuitForcingCall = (
+    previousCalls: readonly PublicAuctionCall[],
+    entry: ContractAuctionCall,
+): boolean => {
+    const previousBids = previousCalls.filter(
+        (bid): bid is ContractAuctionCall => isBid(bid.call),
+    );
+    if (previousBids.length !== 3) return false;
+    const opening = previousBids[0];
+    const response = previousBids[1];
+    const openerRebid = previousBids[2];
+    const suit = suitForCall(entry.call);
+    const previousSuits = previousBids.map((bid) => suitForCall(bid.call));
+    return opening !== undefined &&
+        response !== undefined &&
+        openerRebid !== undefined &&
+        suit !== null &&
+        Number(opening.call[0]) === 1 &&
+        opening.player === openerRebid.player &&
+        response.player === entry.player &&
+        samePartnership(opening.player, entry.player) &&
+        previousSuits.every((previousSuit) => previousSuit !== null) &&
+        new Set(previousSuits).size === 3 &&
+        !previousSuits.includes(suit);
+};
+
+const isNewMinorForcingCall = (
+    previousCalls: readonly PublicAuctionCall[],
+    entry: ContractAuctionCall,
+): boolean => {
+    const suit = suitForCall(entry.call);
+    if (suit !== "clubs" && suit !== "diamonds") return false;
+    const previousBids = previousCalls.filter(
+        (bid): bid is ContractAuctionCall => isBid(bid.call),
+    );
+    const opening = previousBids[0];
+    const openingSuit = opening === undefined ? null : suitForCall(opening.call);
+    const teamBids = previousBids.filter(
+        (bid) => samePartnership(bid.player, entry.player),
+    );
+    const lastTeamBid = teamBids[teamBids.length - 1];
+    return opening !== undefined &&
+        teamBids.length >= 3 &&
+        lastTeamBid !== undefined &&
+        lastTeamBid.player !== entry.player &&
+        (lastTeamBid.call === "1NT" ||
+            lastTeamBid.call === "2NT" ||
+            (suitForCall(lastTeamBid.call) === openingSuit &&
+                Number(lastTeamBid.call[0]) === 2)) &&
+        !teamBids.some((bid) => suitForCall(bid.call) === suit);
+};
+
+const isArtificialSuitCall = (
+    previousCalls: readonly PublicAuctionCall[],
+    entry: ContractAuctionCall,
+): boolean => {
+    const opening = previousCalls.find(
+        (bid): bid is ContractAuctionCall => isBid(bid.call),
+    );
+    if (opening === undefined) return false;
+    const previousBids = previousCalls.filter(
+        (bid): bid is ContractAuctionCall => isBid(bid.call),
+    );
+    const teamBids = previousBids.filter(
+        (bid) => samePartnership(bid.player, entry.player),
+    );
+    const lastTeamBid = teamBids[teamBids.length - 1];
+    const hasOpponentInterference = previousBids.some(
+        (bid) => !samePartnership(bid.player, opening.player),
+    );
+    const isFirstResponse = teamBids.length === 1 &&
+        teamBids[0] === opening &&
+        entry.player !== opening.player;
+
+    if (isNewMinorForcingCall(previousCalls, entry) ||
+        isFourthSuitForcingCall(previousCalls, entry)) {
+        return true;
+    }
+    if (!hasOpponentInterference && isFirstResponse &&
+        ((opening.call === "1NT" &&
+            (entry.call === "2C" || entry.call === "2D" ||
+                entry.call === "2H" || entry.call === "2S")) ||
+            (opening.call === "2NT" &&
+                (entry.call === "3C" || entry.call === "3D" || entry.call === "3H")))) {
+        return true;
+    }
+    const partnerResponse = previousBids[1];
+    if (!hasOpponentInterference &&
+        previousBids.length === 2 &&
+        partnerResponse?.player === partnerOf(opening.player) &&
+        entry.player === opening.player &&
+        ((opening.call === "1H" || opening.call === "1S") &&
+            partnerResponse.call === "2NT") &&
+        (entry.call === "3C" || entry.call === "3D" ||
+            entry.call === "3H" || entry.call === "3S" ||
+            entry.call === "4C" || entry.call === "4D" ||
+            entry.call === "4H" || entry.call === "4S")) {
+        return true;
+    }
+    if (!hasOpponentInterference &&
+        previousBids.length === 2 &&
+        (opening.call === "2D" || opening.call === "2H" || opening.call === "2S") &&
+        partnerResponse?.player === partnerOf(opening.player) &&
+        partnerResponse.call === "2NT" &&
+        entry.player === opening.player &&
+        (entry.call === "3C" || entry.call === "3D" ||
+            entry.call === "3H" || entry.call === "3S")) {
+        return true;
+    }
+    if (!hasOpponentInterference &&
+        opening.call === "2C" &&
+        isFirstResponse &&
+        entry.call === "2D") {
+        return true;
+    }
+    if (entry.call === "4C") {
+        const beforeLastTeamBid = teamBids[teamBids.length - 2];
+        if (lastTeamBid?.player !== entry.player &&
+            (lastTeamBid?.call === "1NT" || lastTeamBid?.call === "2NT" ||
+                (teamBids.length >= 3 &&
+                    beforeLastTeamBid?.call === "2D" &&
+                    teamBids[teamBids.length - 3]?.call === "2C"))) {
+            return true;
+        }
+    }
+    if (lastTeamBid?.player !== entry.player &&
+        ((lastTeamBid?.call === "4NT" &&
+            (entry.call === "5C" || entry.call === "5D" ||
+                entry.call === "5H" || entry.call === "5S")) ||
+            (lastTeamBid?.call === "4C" &&
+                (entry.call === "4D" || entry.call === "4H" || entry.call === "4S")))) {
+        return true;
+    }
+    return false;
+};
+
+const naturalSuitCallTraceBefore = (
+    previousCalls: readonly PublicAuctionCall[],
+    player: Direction,
+    suit: Suit,
+): NaturalSuitCallTrace | undefined => {
+    const traces = new Map<Direction, NaturalSuitCallTrace>();
+    for (let index = 0; index < previousCalls.length; index += 1) {
+        const entry = previousCalls[index];
+        if (entry === undefined || !isBid(entry.call) || suitForCall(entry.call) !== suit) continue;
+        const contractEntry: ContractAuctionCall = { player: entry.player, call: entry.call };
+        const callsBeforeEntry = previousCalls.slice(0, index);
+        if (isArtificialSuitCall(callsBeforeEntry, contractEntry) ||
+            isInvertedMinorSequenceForSuit(callsBeforeEntry, suit)) {
+            continue;
+        }
+        const ownTrace = traces.get(entry.player);
+        if (ownTrace !== undefined) {
+            ownTrace.count += 1;
+            continue;
+        }
+        if (traces.has(partnerOf(entry.player)) ||
+            DIRECTIONS.some((direction) =>
+                !samePartnership(direction, entry.player) && traces.has(direction),
+            )) {
+            continue;
+        }
+        const declaration = basePublicShapeDeclarationForCall(callsBeforeEntry, contractEntry);
+        const range = declaration?.suitLengths[suit];
+        if (range === undefined || range.lowerBound < 3 || range.upperBound < 3) continue;
+        traces.set(entry.player, { firstMinimum: range.lowerBound, count: 1 });
+    }
+    return traces.get(player);
+};
+
+const publicShapeDeclarationForCall = (
+    previousCalls: readonly PublicAuctionCall[],
+    entry: ContractAuctionCall,
+): AuctionShapeDeclaration | null => {
+    const baseDeclaration = basePublicShapeDeclarationForCall(previousCalls, entry);
+    const suit = suitForCall(entry.call);
+    if (suit === null ||
+        isArtificialSuitCall(previousCalls, entry) ||
+        isInvertedMinorSequenceForSuit(previousCalls, suit)) {
+        return baseDeclaration;
+    }
+    const trace = naturalSuitCallTraceBefore(previousCalls, entry.player, suit);
+    if (trace === undefined) return baseDeclaration;
+
+    const lowerBound = trace.firstMinimum + trace.count;
+    const baseRange = baseDeclaration?.suitLengths[suit];
+    const combinedLowerBound = Math.max(baseRange?.lowerBound ?? 0, lowerBound);
+    const upperBound = baseRange !== undefined && baseRange.upperBound >= combinedLowerBound
+        ? baseRange.upperBound
+        : 13;
+    return {
+        ...(baseDeclaration?.balanced === undefined
+            ? {}
+            : { balanced: baseDeclaration.balanced }),
+        suitLengths: {
+            ...(baseDeclaration?.suitLengths ?? {}),
+            [suit]: suitLengthRange(combinedLowerBound, upperBound),
         },
     };
 };
@@ -4087,6 +4350,16 @@ const responderForcingConvention = (
 
     const points = highCardPoints(hand);
     const openerLevel = Number(openerCall[0]);
+    const weakSignoffSuit = weakMajorSignoffSuit(openingCall, responseCall, openerCall);
+    if (weakSignoffSuit !== null &&
+        points >= 6 && points <= 9 &&
+        suitLength(hand, weakSignoffSuit) >= 5) {
+        return call(
+            bidCall(2, weakSignoffSuit),
+            `Sign off naturally with 6-9 HCP and five or more ${weakSignoffSuit}.`,
+        );
+    }
+
     const isNmfPosition =
         openerCall === "1NT" ||
         openerCall === "2NT" ||
@@ -4106,9 +4379,14 @@ const responderForcingConvention = (
         if (hasNmfHand && newMinor !== undefined) {
             const bid = minimumLegalBid(newMinor, openerCall, 2);
             if (bid !== null) {
+                const nmfStrength = points >= 16 && suitLength(hand, openingSuit) >= 4
+                    ? `16+ HCP and four or more ${openingSuit}`
+                    : points >= 13 && suitLength(hand, responseSuit) >= 6
+                        ? `13+ HCP and six or more ${responseSuit}`
+                        : `10+ HCP and five or more ${responseSuit}`;
                 return call(
                     bid,
-                    `Use New Minor Forcing with ${points}+ HCP to ask opener to clarify shape and support.`,
+                    `Use New Minor Forcing with ${nmfStrength} to ask opener to clarify shape and support.`,
                 );
             }
         }

@@ -352,7 +352,7 @@ describe("LW handbook response alignment", () => {
     });
 
     it("answers RKCB interference at 5D using DOPI", () => {
-        expect(suggestNextCall(hand("KQ987.A32.KQ.Q32"), "North", [
+        expect(suggestNextCall(hand("KQ9872.A32.KQ.Q3"), "North", [
             { player: "North", call: "1S" },
             { player: "East", call: "P" },
             { player: "South", call: "2S" },
@@ -416,6 +416,51 @@ describe("public auction constraints", () => {
         expect(state.shapeRanges.East.suitLengths.diamonds.lowerBound).toBe(3);
         expect(state.shapeRanges.South.suitLengths.spades.lowerBound).toBe(5);
         expect(state.shapeRanges.West.suitLengths.diamonds.lowerBound).toBe(4);
+    });
+
+    it("adds one card for each natural same-player suit rebid, excluding support and inverted minors", () => {
+        const secondNaturalHeartCall = replayAuction([
+            { player: "North", call: "1H" },
+            { player: "East", call: "P" },
+            { player: "South", call: "1NT" },
+            { player: "West", call: "P" },
+            { player: "North", call: "2H" },
+        ]);
+        expect(secondNaturalHeartCall.shapeRanges.North.suitLengths.hearts.lowerBound).toBe(6);
+
+        const thirdNaturalHeartCall = replayAuction([
+            { player: "North", call: "1H" },
+            { player: "East", call: "P" },
+            { player: "South", call: "1NT" },
+            { player: "West", call: "P" },
+            { player: "North", call: "2H" },
+            { player: "East", call: "P" },
+            { player: "South", call: "2NT" },
+            { player: "West", call: "P" },
+            { player: "North", call: "3H" },
+        ]);
+        expect(thirdNaturalHeartCall.shapeRanges.North.suitLengths.hearts.lowerBound).toBe(7);
+
+        const supportRaises = replayAuction([
+            { player: "North", call: "1H" },
+            { player: "East", call: "P" },
+            { player: "South", call: "2H" },
+            { player: "West", call: "P" },
+            { player: "North", call: "3H" },
+            { player: "East", call: "P" },
+            { player: "South", call: "4H" },
+            { player: "West", call: "P" },
+        ]);
+        expect(supportRaises.shapeRanges.South.suitLengths.hearts.lowerBound).toBe(3);
+
+        const invertedMinor = replayAuction([
+            { player: "North", call: "1C" },
+            { player: "East", call: "P" },
+            { player: "South", call: "2C" },
+            { player: "West", call: "P" },
+            { player: "North", call: "3C" },
+        ]);
+        expect(invertedMinor.shapeRanges.North.suitLengths.clubs.lowerBound).toBe(3);
     });
 });
 
@@ -870,7 +915,7 @@ describe("auction generation", () => {
         });
 
         it("passes over partner's reached game when no forcing obligation remains", () => {
-            expect(suggestNextCall(hand("AKQ54.JT9.QJ83.7"), "South", [
+            expect(suggestNextCall(hand("AKQ543.JT9.QJ8.7"), "South", [
                 { player: "North", call: "P" },
                 { player: "East", call: "1H" },
                 { player: "South", call: "1S" },
@@ -910,7 +955,7 @@ describe("auction generation", () => {
         });
 
         it("continues the normal overcall sequence before public HCP bounds force game", () => {
-            const overcaller = hand("KQ.KJ987.AK32.54");
+            const overcaller = hand("KQ.KJ9876.AK32.5");
             const advancer = hand("AKT98.43.KQ32.54");
             const auction: PublicAuctionCall[] = [
                 { player: "North", call: "2D" },
@@ -940,7 +985,7 @@ describe("auction generation", () => {
             expect(state.partnerships.EW.force).toBeNull();
             expect(suggestNextCall(advancer, "West", state)).toMatchObject({
                 kind: "call",
-                call: "3NT",
+                call: "4H",
                 explanation: expect.stringMatching(/force to game/i),
             });
             expect(advanceAuctionState(state, { player: "West", call: "3NT" }).kind).toBe("valid");
@@ -1094,17 +1139,73 @@ describe("auction generation", () => {
         });
 
         it("starts New Minor Forcing with invitational values and a five-card major", () => {
-            expect(suggestNextCall(hand("KQJ.AT832.543.32"), "South", [
+            const auction: PublicAuctionCall[] = [
                 { player: "North", call: "1C" },
                 { player: "East", call: "P" },
                 { player: "South", call: "1H" },
                 { player: "West", call: "P" },
                 { player: "North", call: "1NT" },
                 { player: "East", call: "P" },
-            ])).toMatchObject({
+            ];
+            expect(suggestNextCall(hand("KQ2.AJ987.543.32"), "South", auction)).toMatchObject({
                 kind: "call",
                 call: "2D",
+                explanation: expect.stringMatching(/10\+ HCP and five or more hearts/i),
             });
+
+            const afterInquiry = replayAuction([
+                ...auction,
+                { player: "South", call: "2D" },
+            ]);
+            expect(afterInquiry.partnerships.NS.inquiry).toMatchObject({
+                kind: "new-minor-forcing",
+                asker: "South",
+            });
+            expect(afterInquiry.shapeRanges.South.suitLengths.diamonds)
+                .toEqual({ lowerBound: 0, upperBound: 13 });
+        });
+
+        it("uses a natural weak major sign-off below the New Minor Forcing range", () => {
+            const auction: PublicAuctionCall[] = [
+                { player: "North", call: "1C" },
+                { player: "East", call: "P" },
+                { player: "South", call: "1H" },
+                { player: "West", call: "P" },
+                { player: "North", call: "1NT" },
+                { player: "East", call: "P" },
+            ];
+            const responder = hand("QJ2.QJ987.543.32");
+
+            expect(suggestNextCall(responder, "South", auction)).toMatchObject({
+                kind: "call",
+                call: "2H",
+                explanation: expect.stringMatching(/6-9 HCP and five or more hearts/i),
+            });
+
+            const afterSignoff = replayAuction([
+                ...auction,
+                { player: "South", call: "2H" },
+            ]);
+            expect(afterSignoff.hcpRanges.South).toEqual({ lowerBound: 6, upperBound: 9 });
+            expect(afterSignoff.shapeRanges.South.suitLengths.hearts.lowerBound).toBe(5);
+            expect(afterSignoff.partnerships.NS.force).toBeNull();
+
+            expect(suggestNextCall(hand("KQ2.KJ987.543.32"), "South", auction)).toMatchObject({
+                kind: "call",
+                call: "2H",
+            });
+            expect(suggestNextCall(hand("QJ2.KJ87.543.32"), "South", auction)).toMatchObject({
+                kind: "call",
+                call: "P",
+            });
+            expect(suggestNextCall(hand("KJ987.QJ2.543.32"), "South", [
+                { player: "North", call: "1D" },
+                { player: "East", call: "P" },
+                { player: "South", call: "1S" },
+                { player: "West", call: "P" },
+                { player: "North", call: "1NT" },
+                { player: "East", call: "P" },
+            ])).toMatchObject({ kind: "call", call: "2S" });
         });
 
         it("uses Fourth Suit Forcing after three natural suits have been bid", () => {
@@ -1148,7 +1249,7 @@ describe("auction generation", () => {
                 call: "4H",
             });
 
-            const rkcbHand = hand("AKQ32.KQJ2.K2.32");
+            const rkcbHand = hand("AKQ432.KQJ.K2.32");
             expect(suggestOpeningCall(rkcbHand)).toMatchObject({
                 kind: "call",
                 call: "1S",
@@ -1199,7 +1300,7 @@ describe("auction generation", () => {
                 { player: "East" as const, call: "P" as const },
                 { player: "South" as const, call: "4NT" as const },
             ];
-            const openerHand = hand("QJ987.KQ32.KQ.KJ");
+            const openerHand = hand("QJ9876.KQ3.KQ.KJ");
             expect(suggestOpeningCall(openerHand)).toMatchObject({
                 kind: "call",
                 call: "1S",
@@ -1549,7 +1650,7 @@ describe("auction generation", () => {
         expect(result.status).toBe("complete");
         expect(result.calls.map(({ call }) => call)).toEqual([
             "P", "P", "P", "1D", "P", "1S", "P", "1NT", "P",
-            "P", "P",
+            "2S", "P", "3NT", "P", "P", "P",
         ]);
     });
 

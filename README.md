@@ -29,6 +29,12 @@ Game forces and convention inquiries are tracked separately. A fourth-suit or ne
 answered only by its designated partner while pending; after the reply, it is cleared and cannot be
 replayed, and it does not replace an already-active game force.
 
+Natural suit-length promises are tracked per bidder: the bidder's first natural call sets the
+minimum, and each later natural rebid of that suit adds one card. Partner's support bids and
+artificial calls do not advance that count, and inverted-minor sequences are exempt. After
+`1C-1H-1NT`, `2H` is a non-forcing sign-off with 6-9 HCP and five or more hearts; `2D` is
+artificial New Minor Forcing with 10+ HCP and does not promise diamonds.
+
 Competitive force tracking distinguishes the advancer's new-suit response from the original
 overcaller's rebid: a one-level new suit forces one round, a new suit at the three level or higher
 below game is game-forcing, and a two-level new suit is non-forcing. Rebidding the original
