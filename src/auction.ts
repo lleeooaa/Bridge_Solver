@@ -727,13 +727,14 @@ const responderHcpRange = (
     responseCall: ContractBid,
 ): AuctionHcpRange | null => {
     if (openingCall === "1NT") {
-        if (responseCall === "2C" || responseCall === "2S") return hcpRange(8, null);
-        if (responseCall === "2NT") return hcpRange(7, 9);
+        if (responseCall === "2C") return hcpRange(8, null);
+        if (responseCall === "2S") return hcpRange(10, null);
+        if (responseCall === "2NT") return hcpRange(8, 9);
         if (responseCall === "3NT") return hcpRange(10, 15);
         if (responseCall === "3C" || responseCall === "3D") return hcpRange(6, 7);
         if (responseCall === "4D" || responseCall === "4H") return hcpRange(9, 15);
-        if (responseCall === "4NT") return hcpRange(12, 17);
-        if (responseCall === "5NT") return hcpRange(18, null);
+        if (responseCall === "4NT") return hcpRange(16, 17);
+        if (responseCall === "5NT") return hcpRange(20, 21);
         return null;
     }
 
@@ -751,9 +752,35 @@ const responderHcpRange = (
     const responseLevel = Number(responseCall[0]);
     if (openingLevel === 1 && openingSuit !== null) {
         const openingIsMajor = openingSuit === "hearts" || openingSuit === "spades";
-        if (responseCall === "1NT") return hcpRange(6, 12);
+        if (responseCall === "1NT") {
+            if (openingIsMajor) return hcpRange(6, 12);
+            return openingCall === "1C" ? hcpRange(6, 10) : hcpRange(6, 9);
+        }
+        if (openingCall === "1H" && responseCall === "2S") return hcpRange(4, 8);
+        if ((openingCall === "1H" && responseCall === "3S") ||
+            (openingCall === "1S" && responseCall === "3H") ||
+            (openingIsMajor && (responseCall === "4C" || responseCall === "4D"))) {
+            return hcpRange(13, null);
+        }
+        if (openingIsMajor && responseLevel === 4 &&
+            ((openingCall === "1H" && responseCall === "4S") ||
+                (openingCall === "1S" && responseCall === "4H"))) {
+            return hcpRange(4, 9);
+        }
+        if (openingIsMajor && responseLevel === 3 &&
+            (responseCall === "3C" || responseCall === "3D")) {
+            return responseCall === "3C" ? hcpRange(10, 12) : hcpRange(6, 9);
+        }
+        if ((openingCall === "1C" && responseCall === "3D") ||
+            (openingCall === "1D" && responseCall === "3C")) {
+            return hcpRange(8, 11);
+        }
+        if (openingIsMajor && responseSuit === openingSuit && responseLevel === 4) {
+            return hcpRange(0, 9);
+        }
         if (responseCall === "2NT") {
-            return openingIsMajor ? hcpRange(13, null) : hcpRange(10, 12);
+            if (openingIsMajor) return hcpRange(13, null);
+            return openingCall === "1C" ? hcpRange(10, 12) : hcpRange(11, 12);
         }
         if (responseLevel === 1 && responseSuit !== null && responseSuit !== openingSuit) {
             return hcpRange(6, null);
@@ -765,7 +792,12 @@ const responderHcpRange = (
             return openingIsMajor ? hcpRange(0, 5) : hcpRange(0, 8);
         }
         if (responseLevel === 2 && responseSuit !== null && responseSuit !== openingSuit) {
-            if (openingIsMajor) return hcpRange(13, null);
+            if (openingIsMajor) {
+                return hcpRange(13, null);
+            }
+            if (openingCall === "1C" && responseSuit === "diamonds") {
+                return hcpRange(4, 8);
+            }
             return responseSuit === "hearts" || responseSuit === "spades"
                 ? hcpRange(4, 8)
                 : hcpRange(13, null);
@@ -777,6 +809,9 @@ const responderHcpRange = (
         (openingSuit === "diamonds" || openingSuit === "hearts" || openingSuit === "spades")) {
         if (responseCall === "2NT") return hcpRange(16, null);
         if (responseCall === "3NT") return hcpRange(19, null);
+        if (responseLevel === 2 && responseSuit !== null && responseSuit !== openingSuit) {
+            return hcpRange(16, null);
+        }
         if (responseLevel === 3 && responseSuit !== openingSuit) return hcpRange(16, null);
         if (responseSuit === openingSuit && (responseLevel === 3 || responseLevel === 4)) {
             return hcpRange(0, 10);
@@ -1052,7 +1087,7 @@ const competitiveOpeningResponseHcpRange = (
     if (responseSuit === opposingSuit) return hcpRange(10, null);
     if (responseSuit === null) return null;
     if (responseLevel === 1) return hcpRange(8, null);
-    if (responseLevel === 2) return hcpRange(8, null);
+    if (responseLevel === 2) return hcpRange(8, 12);
     if (responseLevel >= 3) return hcpRange(13, null);
     return null;
 };
@@ -1096,6 +1131,156 @@ const hcpRangeAfterPartnerDouble = (
     return null;
 };
 
+interface NegativeDoubleTerms {
+    readonly unbidMajors: readonly Suit[];
+    readonly minimumHcp: number;
+}
+
+const negativeDoubleTermsForCalls = (
+    opening: ContractBid,
+    overcall: ContractBid,
+): NegativeDoubleTerms | null => {
+    const openingSuit = suitForCall(opening);
+    const overcallSuit = suitForCall(overcall);
+    const overcallOrder = bidOrder(overcall);
+    const negativeDoubleLimit = bidOrder("4H");
+    if (Number(opening[0]) !== 1 ||
+        openingSuit === null ||
+        overcallSuit === null ||
+        !isNaturalSuitOvercall(opening, overcall) ||
+        overcallOrder === null ||
+        negativeDoubleLimit === null ||
+        overcallOrder > negativeDoubleLimit) {
+        return null;
+    }
+
+    const unbidMajors = (["hearts", "spades"] as const).filter(
+        (suit) => suit !== openingSuit && suit !== overcallSuit,
+    );
+    const isOneHeartTwoSpadeException = opening === "1H" && overcall === "2S";
+    if (unbidMajors.length === 0 && !isOneHeartTwoSpadeException) return null;
+
+    const overcallLevel = Number(overcall[0]);
+    const minimumHcp = overcallLevel === 1 || overcall === "2C"
+        ? 8
+        : overcallLevel === 2
+            ? 10
+            : overcallLevel === 3
+                ? 13
+                : 10;
+    return { unbidMajors, minimumHcp };
+};
+
+const negativeDoubleTermsForCall = (
+    previousCalls: readonly PublicAuctionCall[],
+    entry: PublicAuctionCall,
+): NegativeDoubleTerms | null => {
+    if (entry.call !== "X") return null;
+    const previousBids = previousCalls.filter(
+        (bid): bid is ContractAuctionCall => isBid(bid.call),
+    );
+    const opening = previousBids[0];
+    const overcall = previousBids[1];
+    const lastAction = lastNonPassCall(previousCalls);
+    if (previousBids.length !== 2 ||
+        opening === undefined ||
+        overcall === undefined ||
+        opening.player === entry.player ||
+        !samePartnership(opening.player, entry.player) ||
+        samePartnership(overcall.player, entry.player) ||
+        lastAction?.player !== overcall.player ||
+        lastAction.call !== overcall.call) {
+        return null;
+    }
+    return negativeDoubleTermsForCalls(opening.call, overcall.call);
+};
+
+const negativeDoubleMajorConstraintForCall = (
+    previousCalls: readonly PublicAuctionCall[],
+    entry: PublicAuctionCall,
+): AuctionHandConstraint | null => {
+    const terms = negativeDoubleTermsForCall(previousCalls, entry);
+    return terms === null || terms.unbidMajors.length === 0
+        ? null
+        : anyConstraint(terms.unbidMajors.map(
+            (suit) => suitLengthConstraint(suit, minimumSuitLengthRange(4)),
+        ));
+};
+
+interface NegativeDoubleOpenerRebidContext {
+    readonly opening: ContractAuctionCall;
+    readonly overcall: ContractAuctionCall;
+}
+
+const negativeDoubleOpenerRebidContextForCall = (
+    previousCalls: readonly PublicAuctionCall[],
+    entry: ContractAuctionCall,
+): NegativeDoubleOpenerRebidContext | null => {
+    const previousBids = previousCalls.filter(
+        (bid): bid is ContractAuctionCall => isBid(bid.call),
+    );
+    const opening = previousBids[0];
+    const overcall = previousBids[1];
+    const lastAction = lastNonPassCall(previousCalls);
+    if (previousBids.length !== 2 ||
+        opening === undefined ||
+        overcall === undefined ||
+        entry.player !== opening.player ||
+        lastAction?.call !== "X" ||
+        lastAction.player !== partnerOf(opening.player)) {
+        return null;
+    }
+    const negativeDoubleIndex = previousCalls.lastIndexOf(lastAction);
+    if (negativeDoubleIndex < 0 ||
+        negativeDoubleTermsForCall(
+            previousCalls.slice(0, negativeDoubleIndex),
+            lastAction,
+        ) === null) {
+        return null;
+    }
+    return { opening, overcall };
+};
+
+const negativeDoubleOpenerRebidHcpRange = (
+    previousCalls: readonly PublicAuctionCall[],
+    entry: ContractAuctionCall,
+): AuctionHcpRange | null => {
+    const context = negativeDoubleOpenerRebidContextForCall(previousCalls, entry);
+    if (context === null) return null;
+    if (entry.call === "2NT" && Number(context.overcall.call[0]) === 2) {
+        return hcpRange(13, 14);
+    }
+    const suit = suitForCall(entry.call);
+    const openingSuit = suitForCall(context.opening.call);
+    const overcallSuit = suitForCall(context.overcall.call);
+    if ((suit === "hearts" || suit === "spades") &&
+        suit !== openingSuit &&
+        suit !== overcallSuit) {
+        if (Number(entry.call[0]) === 2) return hcpRange(12, 14);
+        if (Number(entry.call[0]) >= 3) return hcpRange(15, null);
+    }
+    return null;
+};
+
+const negativeDoubleOpenerRebidShapeDeclaration = (
+    previousCalls: readonly PublicAuctionCall[],
+    entry: ContractAuctionCall,
+): AuctionShapeDeclaration | null => {
+    const context = negativeDoubleOpenerRebidContextForCall(previousCalls, entry);
+    if (context === null) return null;
+    if (entry.call === "2NT" && Number(context.overcall.call[0]) === 2) {
+        return balancedShapeDeclaration();
+    }
+    const suit = suitForCall(entry.call);
+    const openingSuit = suitForCall(context.opening.call);
+    const overcallSuit = suitForCall(context.overcall.call);
+    return (suit === "hearts" || suit === "spades") &&
+        suit !== openingSuit &&
+        suit !== overcallSuit
+        ? { suitLengths: { [suit]: minimumSuitLengthRange(4) } }
+        : null;
+};
+
 const publicHcpRangeForCall = (
     previousCalls: readonly PublicAuctionCall[],
     entry: PublicAuctionCall,
@@ -1107,6 +1292,10 @@ const publicHcpRangeForCall = (
         return previousBids.length === 0 ? hcpRange(0, 11) : null;
     }
     if (entry.call === "X") {
+        const negativeDoubleTerms = negativeDoubleTermsForCall(previousCalls, entry);
+        if (negativeDoubleTerms !== null) {
+            return hcpRange(negativeDoubleTerms.minimumHcp, null);
+        }
         if (previousBids.length === 1) {
             const opening = previousBids[0];
             if (opening !== undefined && !samePartnership(opening.player, entry.player)) {
@@ -1147,6 +1336,8 @@ const publicHcpRangeForCall = (
     if (isFirstNaturalResponseToOneNotrump(previousBids, entryBid)) {
         return responderHcpRange("1NT", entryBid.call);
     }
+    const negativeDoubleRebidRange = negativeDoubleOpenerRebidHcpRange(previousCalls, entryBid);
+    if (negativeDoubleRebidRange !== null) return negativeDoubleRebidRange;
     const partnerDoubleRange = hcpRangeAfterPartnerDouble(previousCalls, previousBids, entryBid);
     if (partnerDoubleRange !== null) return partnerDoubleRange;
     if (previousCalls.some(
@@ -1245,7 +1436,20 @@ const publicShapeDeclarationForCall = (
     const opening = previousBids[0];
     if (opening === undefined) return null;
     const openingSuit = suitForCall(opening.call);
+    const hasOpponentInterference = previousBids.some(
+        (bid) => !samePartnership(bid.player, opening.player),
+    );
     const teamBids = previousBids.filter((bid) => samePartnership(bid.player, entry.player));
+    const negativeDoubleRebidShape = negativeDoubleOpenerRebidShapeDeclaration(previousCalls, entry);
+    if (negativeDoubleRebidShape !== null) return negativeDoubleRebidShape;
+    const reverseCappellettiForcedHeartResponse =
+        opening.call === "1NT" &&
+        previousBids.length === 2 &&
+        previousBids[1]?.call === "2D" &&
+        entry.call === "2H" &&
+        samePartnership(previousBids[1].player, entry.player) &&
+        !samePartnership(opening.player, entry.player);
+    if (reverseCappellettiForcedHeartResponse) return null;
     if (isDirectUnusualVsUnusualResponse(previousBids, entry.player)) {
         if (entry.call === "3NT") return balancedShapeDeclaration();
         if (suit !== null && suit === openingSuit) {
@@ -1353,6 +1557,92 @@ const publicShapeDeclarationForCall = (
         isNaturalSuitOvercall(opening.call, partnerBid.call)) {
         return notrumpShapeDeclaration();
     }
+    const isFirstResponse = partnerBid === opening && partnerBid.player !== entry.player;
+    if (isFirstResponse && suit !== null && openingSuit !== null) {
+        if (!hasOpponentInterference &&
+            opening.call === "1H" && entry.call === "2S") {
+            return {
+                balanced: false,
+                suitLengths: { spades: minimumSuitLengthRange(6) },
+            };
+        }
+        if (Number(opening.call[0]) === 2 &&
+            (openingSuit === "diamonds" || openingSuit === "hearts" || openingSuit === "spades") &&
+            suit !== openingSuit) {
+            return {
+                balanced: false,
+                suitLengths: { [suit]: minimumSuitLengthRange(5) },
+            };
+        }
+        if (!hasOpponentInterference &&
+            opening.call === "1C" && entry.call === "2D") {
+            return {
+                balanced: false,
+                suitLengths: { diamonds: minimumSuitLengthRange(6) },
+            };
+        }
+        if (opening.call === "1D" && entry.call === "2C") {
+            return { suitLengths: { clubs: minimumSuitLengthRange(4) } };
+        }
+        if (!hasOpponentInterference &&
+            ((opening.call === "1C" && entry.call === "3D") ||
+            (opening.call === "1D" && entry.call === "3C"))) {
+            return {
+                balanced: false,
+                suitLengths: { [suit]: minimumSuitLengthRange(6) },
+            };
+        }
+        if (!hasOpponentInterference &&
+            (opening.call === "1C" || opening.call === "1D") &&
+            Number(entry.call[0]) === 2 &&
+            (suit === "hearts" || suit === "spades")) {
+            return {
+                balanced: false,
+                suitLengths: { [suit]: minimumSuitLengthRange(6) },
+            };
+        }
+        if ((openingSuit === "hearts" || openingSuit === "spades") &&
+            Number(opening.call[0]) === 1 &&
+            Number(entry.call[0]) === 2 &&
+            suit !== openingSuit) {
+            return {
+                ...(hasOpponentInterference ? {} : { balanced: false }),
+                suitLengths: { [suit]: minimumSuitLengthRange(5) },
+            };
+        }
+    }
+    if (partnerBid === opening && !hasOpponentInterference &&
+        (opening.call === "1H" || opening.call === "1S")) {
+        const openingMajor = suitForCall(opening.call);
+        if (openingMajor === null) return null;
+        if (entry.call === "3C" || entry.call === "3D") {
+            return { suitLengths: { [openingMajor]: minimumSuitLengthRange(4) } };
+        }
+        if ((opening.call === "1H" && entry.call === "3S") ||
+            (opening.call === "1S" && entry.call === "3H") ||
+            entry.call === "4C" || entry.call === "4D") {
+            const shortSuit = suitForCall(entry.call);
+            if (shortSuit === null || shortSuit === openingMajor) return null;
+            return {
+                balanced: false,
+                suitLengths: {
+                    [openingMajor]: minimumSuitLengthRange(4),
+                    [shortSuit]: suitLengthRange(1, 1),
+                },
+            };
+        }
+        if (entry.call === "2NT") {
+            return { suitLengths: { [openingMajor]: minimumSuitLengthRange(4) } };
+        }
+        if ((opening.call === "1H" && entry.call === "4S") ||
+            (opening.call === "1S" && entry.call === "4H")) {
+            const oppositeMajor: Suit = opening.call === "1H" ? "spades" : "hearts";
+            return { suitLengths: { [oppositeMajor]: minimumSuitLengthRange(8) } };
+        }
+        if (entry.call === bidCall(4, openingMajor)) {
+            return { suitLengths: { [openingMajor]: minimumSuitLengthRange(5) } };
+        }
+    }
     const latestOpponentBid = [...previousBids].reverse().find(
         (bid) => !samePartnership(bid.player, opening.player),
     );
@@ -1367,9 +1657,6 @@ const publicShapeDeclarationForCall = (
     if (partnerSuit === null) return null;
     if (suit === partnerSuit) {
         const latestBid = previousBids[previousBids.length - 1];
-        const hasOpponentInterference = previousBids.some(
-            (bid) => !samePartnership(bid.player, opening.player),
-        );
         const opponentsRaisedOpening = openingSuit !== null &&
             latestBid !== undefined &&
             samePartnership(latestBid.player, opening.player) &&
@@ -1571,8 +1858,28 @@ const deriveForceFromCall = (
     const hasOpponentInterference = state.bids.some(
         (entry) => !samePartnership(entry.player, opening.player),
     );
+    const partnershipBids = state.bids.filter((entry) =>
+        samePartnership(entry.player, source.player),
+    );
+    const precedingPartnershipBids = partnershipBids.slice(-3);
+    const precedingSuitCalls = precedingPartnershipBids.map((entry) => suitForCall(entry.call));
+    const isFourthSuitResponse = !hasOpponentInterference &&
+        precedingPartnershipBids.length === 3 &&
+        precedingSuitCalls.every((suit) => suit !== null) &&
+        new Set(precedingSuitCalls).size === 3 &&
+        responseSuit !== null &&
+        !precedingSuitCalls.includes(responseSuit);
+    const isOneRoundFourthSuitResponse = isFourthSuitResponse &&
+        precedingPartnershipBids[0]?.call === "1C" &&
+        precedingPartnershipBids[1]?.call === "1D" &&
+        precedingPartnershipBids[2]?.call === "1H" &&
+        source.call === "1S";
+    const isWeakJumpShift = !hasOpponentInterference &&
+        opening.call === "1H" &&
+        source.call === "2S";
     const isTwoOverOne = !hasOpponentInterference && openingLevel === 1 && isMajorOpening &&
-        responseLevel === 2 && responseSuit !== null && responseSuit !== openingSuit;
+        responseLevel === 2 && responseSuit !== null && responseSuit !== openingSuit &&
+        !isWeakJumpShift;
     const isStrongMinorTwoOverOne = !hasOpponentInterference &&
         opening.call === "1D" && source.call === "2C";
     const isJacobyTwoNotrump = !hasOpponentInterference &&
@@ -1583,7 +1890,8 @@ const deriveForceFromCall = (
             (openingSuit === "spades" && source.call === "3H") ||
             source.call === "4C" || source.call === "4D");
 
-    if (isTwoOverOne || isStrongMinorTwoOverOne || isJacobyTwoNotrump || isSplinter) {
+    if (isTwoOverOne || isStrongMinorTwoOverOne || isJacobyTwoNotrump || isSplinter ||
+        (isFourthSuitResponse && !isOneRoundFourthSuitResponse)) {
         return { kind: "game", source, responder: null, competitivePassAllowed: false };
     }
 
@@ -1597,7 +1905,8 @@ const deriveForceFromCall = (
     const isWeakTwoNewSuit = openingLevel === 2 && openingSuit !== null &&
         responseSuit !== null && responseSuit !== openingSuit;
 
-    if (isNewSuitResponse || isForcingOneNotrump || isInvertedMinorRaise || isWeakTwoNewSuit) {
+    if (isNewSuitResponse || isForcingOneNotrump || isInvertedMinorRaise || isWeakTwoNewSuit ||
+        isOneRoundFourthSuitResponse) {
         return {
             kind: "one-round",
             source,
@@ -1644,27 +1953,30 @@ const deriveInquiryKind = (
     if (firstTeamBid === undefined) return null;
 
     const openingIndex = state.calls.indexOf(firstTeamBid);
-    const opposingInterference = state.calls
+    const opposingActions = state.calls
         .slice(openingIndex + 1)
-        .some((entry) => !samePartnership(entry.player, source.player) && entry.call !== "P");
-    if (opposingInterference) return null;
-
+        .filter((entry) => !samePartnership(entry.player, source.player) && entry.call !== "P");
     const openingSuit = suitForCall(firstTeamBid.call);
     const lastTeamBid = teamBids[teamBids.length - 1];
     const previousTeamBid = teamBids[teamBids.length - 2];
     const isFirstResponse = teamBids.length === 1 && firstTeamBid.player !== source.player;
-    const isOneNotrumpInquiry = isFirstResponse && firstTeamBid.call === "1NT" &&
-        (source.call === "2C" || source.call === "2S" ||
-            source.call === "2D" || source.call === "2H" ||
-            source.call === "4D" || source.call === "4H");
-    const isTwoNotrumpInquiry = isFirstResponse && firstTeamBid.call === "2NT" &&
-        (source.call === "3C" || source.call === "3D" || source.call === "3H");
     const isOgustInquiry = isFirstResponse &&
         state.bids[0] === firstTeamBid &&
         openingSuit !== null &&
         Number(firstTeamBid.call[0]) === 2 &&
         (openingSuit === "diamonds" || openingSuit === "hearts" || openingSuit === "spades") &&
         source.call === "2NT";
+    const isDoubledOgustInquiry = isOgustInquiry &&
+        opposingActions.length === 1 &&
+        opposingActions[0]?.call === "X";
+    if (opposingActions.length > 0 && !isDoubledOgustInquiry) return null;
+
+    const isOneNotrumpInquiry = isFirstResponse && firstTeamBid.call === "1NT" &&
+        (source.call === "2C" || source.call === "2S" ||
+            source.call === "2D" || source.call === "2H" ||
+            source.call === "4D" || source.call === "4H");
+    const isTwoNotrumpInquiry = isFirstResponse && firstTeamBid.call === "2NT" &&
+        (source.call === "3C" || source.call === "3D" || source.call === "3H");
     const isGerberInquiry = source.call === "4C" &&
         ((teamBids.length === 1 && lastTeamBid?.call === "1NT") ||
             (isFirstResponse && firstTeamBid.call === "2NT") ||
@@ -2196,6 +2508,7 @@ const auctionCallMeaning = (
     }
 
     const hcpRange = publicHcpRangeForCall(context.auction, entry);
+    const negativeDoubleConstraint = negativeDoubleMajorConstraintForCall(context.auction, entry);
     const shapeDeclaration = isBid(entry.call)
         ? publicShapeDeclarationForCall(context.auction, {
             player: entry.player,
@@ -2210,6 +2523,7 @@ const auctionCallMeaning = (
         : null;
     const constraints: AuctionHandConstraint[] = [];
     if (hcpRange !== null) constraints.push(hcpConstraint(hcpRange));
+    if (negativeDoubleConstraint !== null) constraints.push(negativeDoubleConstraint);
     if (fitSupportConstraint !== null) constraints.push(fitSupportConstraint);
     if (shapeDeclaration?.balanced !== undefined) {
         constraints.push({ kind: "balanced", value: shapeDeclaration.balanced });
@@ -2468,6 +2782,13 @@ const respondToOneMajor = (
         ? fitSupportPoints(extractAuctionHandFacts(hand), openingSuit)
         : points;
 
+    if (points <= 9 && fit >= 5) {
+        return call(
+            bidCall(4, openingSuit),
+            `Make a preemptive game raise with 0-9 HCP and five-card support for ${openingSuit}.`,
+        );
+    }
+    const oppositeMajor = openingSuit === "hearts" ? "spades" : "hearts";
     if (points <= 5) {
         if (fit >= 4) {
             return call(
@@ -2481,14 +2802,62 @@ const respondToOneMajor = (
                 `Raise ${openingSuit} with ${points} HCP plus shortness for ${supportPoints} support points.`,
             );
         }
+        if (openingSuit === "hearts" &&
+            points >= 4 && suitLength(hand, "spades") >= 6) {
+            return call("2S", "Make the weak jump shift with 4-8 HCP and six or more spades.");
+        }
+        if (points >= 4 && suitLength(hand, oppositeMajor) >= 8) {
+            return call(
+                bidCall(4, oppositeMajor),
+                `Show an eight-card ${oppositeMajor} suit and 4-9 HCP to play.`,
+            );
+        }
         return call("P", "Pass with 0-5 HCP and no qualifying preemptive raise.");
+    }
+
+    if (openingSuit === "hearts" &&
+        points >= 4 && points <= 8 && suitLength(hand, "spades") >= 6) {
+        return call("2S", "Make the weak jump shift with 4-8 HCP and six or more spades.");
     }
 
     if (points >= 13 && is4333(hand)) {
         return call("3NT", "Show a 13+ HCP 4-3-3-3 hand directly in 3NT.");
     }
     if (points >= 13 && fit >= 4) {
+        const shortSuits = BID_SUITS.filter((suit) =>
+            suit !== openingSuit &&
+            suitLength(hand, suit) === 1 &&
+            !hand[suit].includes("A"),
+        );
+        if (shortSuits.length > 1) {
+            return ambiguous("A splinter response is ambiguous because the hand has multiple eligible singletons.");
+        }
+        const shortSuit = shortSuits[0];
+        if (shortSuit !== undefined) {
+            const splinter = shortSuit === "hearts" || shortSuit === "spades"
+                ? bidCall(3, shortSuit)
+                : bidCall(4, shortSuit);
+            return call(
+                splinter,
+                `Show 13+ HCP, four-card support, and a singleton ${shortSuit}.`,
+            );
+        }
+    }
+
+    if (points >= 13 && fit >= 4) {
         return call("2NT", "Use Jacoby 2NT with 13+ HCP and four-card support.");
+    }
+    if (fit >= 4 && points >= 6 && points <= 9) {
+        return call(
+            "3D",
+            `Use the weak Reverse Bergen raise with 6-9 HCP and four-card ${openingSuit} support.`,
+        );
+    }
+    if (fit >= 4 && points >= 10 && points <= 12) {
+        return call(
+            "3C",
+            `Use the invitational Reverse Bergen raise with 10-12 HCP and four-card ${openingSuit} support.`,
+        );
     }
     if (points >= 6 && points <= 9 && fit >= 3) {
         return call(bidCall(2, openingSuit), "Raise the major with 6-9 HCP and three-card support.");
@@ -2497,6 +2866,16 @@ const respondToOneMajor = (
         return call("1NT", "Use forcing 1NT with 10-12 HCP and three-card major support.");
     }
 
+    if (points >= 4 && points <= 9 && suitLength(hand, oppositeMajor) >= 8) {
+        return call(
+            bidCall(4, oppositeMajor),
+            `Show an eight-card ${oppositeMajor} suit and 4-9 HCP to play.`,
+        );
+    }
+    if (points >= 6 && points <= 12 &&
+        BID_SUITS.some((suit) => suit !== openingSuit && suitLength(hand, suit) >= 5)) {
+        return call("1NT", "Use forcing 1NT with 6-12 HCP and a five-card side suit.");
+    }
     if (points >= 6 && points <= 12 && openingSuit === "hearts" && suitLength(hand, "spades") >= 4) {
         return call("1S", "Show four or more spades at the one level.");
     }
@@ -2532,17 +2911,27 @@ const respondToOneMinor = (
     if (points >= 0 && points <= 8 && fit >= 5) {
         return call(bidCall(3, openingSuit), "Make a preemptive minor raise with 0-8 HCP and five-card support.");
     }
-    if (points <= 5) return call("P", "Pass with 0-5 HCP and no five-card preemptive minor fit.");
 
     const major = chooseResponseMajor(hand);
     if (major.kind === "ambiguous") return ambiguous(major.message);
 
-    if (points >= 6 && points <= 8 && major.kind === "selected" && suitLength(hand, major.suit) >= 6) {
+    const otherMinor = openingSuit === "clubs" ? "diamonds" : "clubs";
+    if (points >= 4 && points <= 8 &&
+        openingSuit === "clubs" &&
+        suitLength(hand, otherMinor) >= 6 &&
+        (major.kind !== "selected" || suitLength(hand, major.suit) < 6)) {
+        return call("2D", "Make a weak jump shift with 4-8 HCP and six or more diamonds.");
+    }
+    if (points >= 4 && points <= 8 &&
+        major.kind === "selected" &&
+        suitLength(hand, major.suit) >= 6) {
         return call(
             bidCall(2, major.suit),
             `Make a weak jump shift with 4-8 HCP and six or more ${major.suit}.`,
         );
     }
+    if (points <= 5) return call("P", "Pass with 0-5 HCP and no qualifying weak jump or minor fit.");
+
     if (points >= 6 && major.kind === "selected") {
         return call(
             bidCall(1, major.suit),
@@ -2555,11 +2944,23 @@ const respondToOneMinor = (
         return call(bidCall(2, openingSuit), "Make an inverted minor raise with 10+ HCP and four-card support.");
     }
 
-    const otherMinor = openingSuit === "clubs" ? "diamonds" : "clubs";
-    if (points >= 13 && suitLength(hand, otherMinor) >= 5) {
+    if (points >= 8 && points <= 11 &&
+        suitLength(hand, otherMinor) >= 6 &&
+        topHonorCount(hand, otherMinor) >= 2) {
+        return call(
+            bidCall(3, otherMinor),
+            `Invite game with 8-11 HCP, six or more ${otherMinor}, and two top honors.`,
+        );
+    }
+
+    if (openingSuit === "clubs" && points >= 6 && suitLength(hand, "diamonds") >= 4) {
+        return call("1D", "Show four or more diamonds with 6+ HCP.");
+    }
+
+    if (points >= 13 && suitLength(hand, otherMinor) >= 4) {
         return call(
             bidCall(2, otherMinor),
-            `Start a game-forcing 2/1 in five or more ${otherMinor}.`,
+            `Start a game-forcing 2/1 in four or more ${otherMinor}.`,
             "inferred",
         );
     }
@@ -2598,10 +2999,20 @@ const respondToOneNotrump = (
     const bothMajorsFive = hearts >= 5 && spades >= 5;
     const hasFourCardMajor = hearts >= 4 || spades >= 4;
 
+    if (!options.naturalOnly && bothMajorsFive && points >= 10 && canCall("2D")) {
+        return call("2D", "Start with the heart transfer on a 10+ HCP 5-5 major hand.");
+    }
+    if (!options.naturalOnly && bothMajorsFive && points >= 8 && points <= 9 && canCall("2H")) {
+        return call("2H", "Transfer to spades with an 8-9 HCP 5-5 major hand.");
+    }
     if (!options.naturalOnly &&
         points >= 8 && hasFourCardMajor && (!bothMajorsFive || points >= 10) &&
         canCall("2C")) {
         return call("2C", "Use Stayman with 8+ HCP and a four-card major.");
+    }
+    if (!options.naturalOnly && points >= 10 && canCall("2S") &&
+        (suitLength(hand, "clubs") >= 6 || suitLength(hand, "diamonds") >= 6)) {
+        return call("2S", "Use minor-suit Stayman with 10+ HCP and a six-card minor.");
     }
     if (points >= 9 && points <= 15 && Math.max(hearts, spades) >= 6) {
         const major = options.naturalOnly
@@ -2653,6 +3064,9 @@ const respondToOneNotrump = (
     }
     if (isBalanced(hand) && points >= 16 && points <= 17 && canCall("4NT")) {
         return call("4NT", "Invite slam quantitatively with 16-17 HCP.");
+    }
+    if (isBalanced(hand) && points >= 20 && points <= 21 && canCall("5NT")) {
+        return call("5NT", "Invite grand slam quantitatively with 20-21 HCP.");
     }
 
     if (points >= 6 && points <= 7) {
@@ -2710,9 +3124,11 @@ const respondToWeakTwo = (
         const newSuit = chooseLongestSuit(hand, newSuits, "forcing new-suit response to a weak two");
         if (newSuit.kind === "ambiguous") return ambiguous(newSuit.message);
         if (newSuit.kind === "selected") {
+            const bid = minimumLegalBid(newSuit.suit, bidCall(2, openingSuit), 2);
+            if (bid === null) return unsupported("No legal forcing new-suit response is available over the weak two.");
             return call(
-                bidCall(3, newSuit.suit),
-                `Show 16+ HCP and a five-card suit, forcing one round.`,
+                bid,
+                `Show 16+ HCP and a five-card ${newSuit.suit} suit, forcing one round.`,
             );
         }
         return call("2NT", "Use the Ogust inquiry with 16+ HCP.");
@@ -2972,13 +3388,18 @@ const replyToOneNotrump = (
     responseCall: AuctionCallValue,
 ): AuctionDecision => {
     if (responseCall === "2C") {
-        if (suitLength(hand, "spades") >= 4) {
-            return call("2S", "Show four spades after Stayman; this may also include four hearts.");
-        }
         if (suitLength(hand, "hearts") >= 4) {
-            return call("2H", "Show four hearts and deny four spades after Stayman.");
+            return call("2H", "Show four hearts first after Stayman; this may also include four spades.");
+        }
+        if (suitLength(hand, "spades") >= 4) {
+            return call("2S", "Show four spades and deny four hearts after Stayman.");
         }
         return call("2D", "Deny a four-card major after Stayman.");
+    }
+    if (responseCall === "2S") {
+        if (suitLength(hand, "clubs") >= 4) return call("3C", "Show four or more clubs after minor-suit Stayman.");
+        if (suitLength(hand, "diamonds") >= 4) return call("3D", "Show four or more diamonds after minor-suit Stayman.");
+        return call("2NT", "Deny a four-card minor after minor-suit Stayman.");
     }
     if (responseCall === "2D") return call("2H", "Complete the transfer to hearts.");
     if (responseCall === "2H") return call("2S", "Complete the transfer to spades.");
@@ -2993,6 +3414,11 @@ const replyToOneNotrump = (
         return highCardPoints(hand) >= 17
             ? call("6NT", "Accept the quantitative slam invitation with 17 HCP.")
             : call("P", "Decline the quantitative slam invitation.");
+    }
+    if (responseCall === "5NT") {
+        return highCardPoints(hand) >= 17
+            ? call("7NT", "Accept the quantitative grand-slam invitation with a maximum 1NT opening.")
+            : call("6NT", "Decline the quantitative grand-slam invitation with a minimum 1NT opening.");
     }
     if (responseCall === "3C" || responseCall === "3D") {
         return highCardPoints(hand) >= 16
@@ -3062,6 +3488,15 @@ const replyToWeakTwo = (
         return call(honors >= 2 ? "3S" : "3H", "Show a 9-11 HCP weak two with one or two top honors to Ogust.");
     }
     const responseSuit = suitForCall(responseCall);
+    if (Number(responseCall[0]) === 2 && responseSuit !== null && responseSuit !== openingSuit) {
+        if (suitLength(hand, openingSuit) >= 6) {
+            return call(
+                bidCall(3, openingSuit),
+                "Rebid the weak-two suit after responder's forcing two-level new suit.",
+            );
+        }
+        return unsupported("The weak-two opener lacks the promised six-card suit for this forcing rebid.");
+    }
     if (responseSuit === openingSuit && responseCall !== bidCall(2, openingSuit)) {
         return call("P", "Pass after the preemptive raise.");
     }
@@ -3494,6 +3929,13 @@ const responderRebidAfterWeakTwo = (
         }
         return call("P", "Decline to bid game after the Ogust response.");
     }
+    const responseSuit = suitForCall(responseCall);
+    if (Number(responseCall[0]) === 2 && responseSuit !== null && responseSuit !== openingSuit) {
+        const continuation = minimumLegalBid(responseSuit, openerCall, 3);
+        if (continuation !== null && Number(continuation[0]) === 3) {
+            return call(continuation, `Rebid the forcing ${responseSuit} suit after partner's weak-two rebid.`);
+        }
+    }
     if (openingSuit === "diamonds" && responseCall === "3D" && openerCall === "4D") {
         if (highCardPoints(hand) >= 10 && suitLength(hand, "diamonds") >= 3) {
             return call("5D", "Accept partner's 4D invitation with 10 HCP and three-card diamond support.");
@@ -3831,12 +4273,17 @@ const responderRebid = (
         if (interference === "X") {
             if (count === 0 || count === 3) return "XX";
             if (count === 1 || count === 4) return "P";
-            return hand[trump].includes("Q") ? "5D" : "5C";
+            return "5C";
         }
         if (interference === "5C") {
             if (count === 0 || count === 3) return "X";
             if (count === 1 || count === 4) return "P";
-            return hand[trump].includes("Q") ? "5H" : "5D";
+            return "5D";
+        }
+        if (interference === "5D") {
+            if (count === 0 || count === 3) return "X";
+            if (count === 1 || count === 4) return "P";
+            return "5H";
         }
         return count % 2 === 0 ? "X" : "P";
     };
@@ -4324,8 +4771,16 @@ const responderRebid = (
                 const bid = minimumLegalBid(longSuit.suit, opening, 5);
                 if (bid !== null) return call(bid, `Show a strong six-card ${longSuit.suit} suit over the preempt.`);
             }
+            const takeoutCeiling = bidOrder("4H");
+            const openingOrder = bidOrder(opening);
+            if (points >= 16 && takeoutCeiling !== null && openingOrder !== null &&
+                openingOrder <= takeoutCeiling && hasTakeoutDoubleShape(hand, openingSuit)) {
+                return call("X", "Make a takeout double through 4H with shortness in opener's suit and support for the unbid suits.");
+            }
             if (points >= 16 && suitLength(hand, openingSuit) >= 1) {
-                return call("X", "Make a penalty double of a four-level-or-higher preempt with 16+ HCP.");
+                if (takeoutCeiling === null || openingOrder === null || openingOrder > takeoutCeiling) {
+                    return call("X", "Make a penalty double of a 4S-or-higher preempt with 16+ HCP.");
+                }
             }
             return call("P", "Pass without a penalty double or strong natural overcall.");
         }
@@ -4482,7 +4937,7 @@ const responderRebid = (
         if (openingSuit === null) return unsupported("A natural opposing opening is required after a takeout double.");
 
         if (responseSuit !== null && suitLength(hand, responseSuit) >= 4 && points >= 15) {
-            const level = points >= 18 ? 4 : 3;
+            const level = points >= 18 ? 3 : 2;
             const raise = minimumLegalBid(responseSuit, currentHighBid, level);
             const gameLevel = responseSuit === "clubs" || responseSuit === "diamonds" ? 5 : 4;
             if (raise !== null &&
@@ -4981,13 +5436,18 @@ const responderRebid = (
                 "response to Reverse Cappelletti one-suit call",
             );
             if (major.kind === "ambiguous") return ambiguous(major.message);
-            if (points <= 7) return call("P", "Pass the one-suit 2D overcall with 0-7 HCP.");
-            if (points >= 8 && major.kind === "selected" && points <= 12) {
+            if (points < 10) {
+                return call("2H", "Make the forced 2H response to partner's 2D one-suit call with fewer than 10 HCP.");
+            }
+            if (points >= 10 && major.kind === "selected" && points <= 12) {
                 const bid = minimumLegalBid(major.suit, overcall, 2);
                 if (bid !== null) return call(bid, `Show a five-card ${major.suit} suit over the one-suit overcall.`);
             }
-            if (points >= 8) return call("X", "Show 8+ HCP without a direct natural response to the one-suit overcall.");
-            return call("P", "Pass without a constructive response.");
+            if (points >= 13 && major.kind === "selected") {
+                const bid = minimumLegalBid(major.suit, overcall, 3);
+                if (bid !== null) return call(bid, `Show a strong five-card ${major.suit} suit over the one-suit overcall.`);
+            }
+            return call("X", "Show 10+ HCP without a direct natural response to the one-suit overcall.");
         }
 
         if (overcall === "2H" || overcall === "2S") {
@@ -5165,6 +5625,10 @@ const responderRebid = (
         }
         const openingSuit = suitForCall(opening);
         if (openingSuit === null) return unsupported("A suit opening is required to respond to a double.");
+        if (Number(opening[0]) === 2 &&
+            (openingSuit === "diamonds" || openingSuit === "hearts" || openingSuit === "spades")) {
+            return respondToWeakTwo(hand, openingSuit);
+        }
         const points = highCardPoints(hand);
         const fit = suitLength(hand, openingSuit);
         if (points <= 7 && fit >= 4) {
@@ -5232,25 +5696,52 @@ const responderRebid = (
             return unsupported("A natural opening and overcall are required for a negative double.");
         }
         const points = highCardPoints(hand);
-        const overcallLevel = Number(overcall[0]);
-        const negativeDoubleAllowed = overcallLevel <= 3 || overcall === "4C";
-        const threshold = overcallLevel === 1 ? 8 : overcallLevel === 2 ? 10 :
-            overcall === "4C" ? 10 : overcallLevel === 3 ? 13 : Number.POSITIVE_INFINITY;
-        const availableMajors = (["hearts", "spades"] as const).filter(
-            (suit) => suit !== openingSuit && suit !== opponentSuit && suitLength(hand, suit) >= 4,
-        );
-        const target = chooseLongestSuit(hand, availableMajors, "negative double");
-        if (target.kind === "ambiguous") return ambiguous(target.message);
-        const availableSuits = BID_SUITS.filter(
-            (suit) => suit !== openingSuit && suit !== opponentSuit && suitLength(hand, suit) >= 4,
-        );
-        const hasUnbidSuit = availableSuits.length > 0;
-        if (negativeDoubleAllowed && points >= threshold && hasUnbidSuit) {
+        const negativeDoubleTerms = negativeDoubleTermsForCalls(opening, overcall);
+        const availableMajors = negativeDoubleTerms?.unbidMajors.filter(
+            (suit) => suitLength(hand, suit) >= 4,
+        ) ?? [];
+        if (negativeDoubleTerms !== null &&
+            negativeDoubleTerms.unbidMajors.length === 0 &&
+            points >= negativeDoubleTerms.minimumHcp) {
             return call(
                 "X",
-                `Make a negative double with ${points} HCP and four or more cards in an unbid suit.`,
+                `Make a negative double with ${points} HCP after 1H-(2S).`,
             );
         }
+
+        const newSuits = BID_SUITS.filter((suit) => {
+            if (suit === openingSuit || suit === opponentSuit) return false;
+            const bid = minimumLegalBid(suit, overcall, 1);
+            if (bid === null) return false;
+            const minimumLength = Number(bid[0]) === 1 ? 4 : 5;
+            return suitLength(hand, suit) >= minimumLength;
+        });
+        const newSuit = chooseLongestSuit(hand, newSuits, "new suit after an overcall");
+        if (newSuit.kind === "selected") {
+            const bid = minimumLegalBid(newSuit.suit, overcall, 1);
+            if (bid !== null) {
+                const level = Number(bid[0]);
+                if (level === 1 && points >= 8) {
+                    return call(bid, "Show a four-card or longer new suit, forcing one round.");
+                }
+                if (level === 2 && points >= 8 && points <= 12) {
+                    return call(bid, "Show a five-card or longer new suit non-forcing with 8-12 HCP.");
+                }
+                if (level >= 3 && points >= 13) {
+                    return call(bid, "Show a five-card or longer new suit with game-forcing values.");
+                }
+            }
+        }
+
+        if (negativeDoubleTerms !== null &&
+            points >= negativeDoubleTerms.minimumHcp &&
+            availableMajors.length > 0) {
+            return call(
+                "X",
+                `Make a negative double with ${points} HCP and four or more cards in at least one unbid major.`,
+            );
+        }
+        if (newSuit.kind === "ambiguous") return ambiguous(newSuit.message);
 
         const fit = suitLength(hand, openingSuit);
         if (points <= 7 && fit >= 4) {
@@ -5264,22 +5755,6 @@ const responderRebid = (
         if (points >= 10 && fit >= 3) {
             const cue = minimumLegalBid(opponentSuit, overcall, 2);
             if (cue !== null) return call(cue, "Cue-bid the opponent's suit with support and invitational values.");
-        }
-
-        const newSuits = BID_SUITS.filter(
-            (suit) => suit !== openingSuit && suit !== opponentSuit &&
-                suitLength(hand, suit) >= (points >= 13 ? 5 : 4),
-        );
-        const newSuit = chooseLongestSuit(hand, newSuits, "new suit after an overcall");
-        if (newSuit.kind === "ambiguous") return ambiguous(newSuit.message);
-        if (newSuit.kind === "selected") {
-            const bid = minimumLegalBid(newSuit.suit, overcall, 1);
-            if (bid !== null) {
-                const level = Number(bid[0]);
-                if (level === 1 && points >= 8) return call(bid, "Show a four-card or longer new suit, forcing one round.");
-                if (level === 2 && points >= 8 && points <= 12) return call(bid, "Show a five-card or longer new suit non-forcing.");
-                if (level >= 3 && points >= 13) return call(bid, "Show a five-card or longer new suit with game-forcing values.");
-            }
         }
 
         if (isBalanced(hand) && hasStopper(hand, opponentSuit)) {
@@ -5304,11 +5779,32 @@ const responderRebid = (
             (suit) => suit !== openingSuit && suit !== opponentSuit && suitLength(hand, suit) >= 4,
         );
         const majorFit = chooseLongestSuit(hand, availableMajors, "opener rebid after negative double");
+
+        if (Number(overcall[0]) === 2 &&
+            points >= 13 && points <= 14 &&
+            isBalanced(hand) && hasStopper(hand, opponentSuit)) {
+            return call(
+                "2NT",
+                `Show a balanced 13-14 HCP hand with a stopper in ${opponentSuit} after partner's negative double.`,
+            );
+        }
         if (majorFit.kind === "ambiguous") return ambiguous(majorFit.message);
         if (majorFit.kind === "selected") {
             const level = points >= 15 ? 3 : 2;
             const bid = minimumLegalBid(majorFit.suit, overcall, level);
-            if (bid !== null) return call(bid, `Show four-card support for responder's ${majorFit.suit} after the negative double.`);
+            if (bid !== null && (points >= 15 || Number(bid[0]) === 2)) {
+                if (points >= 15) {
+                    return call(
+                        bid,
+                        `Make a natural ${bid} rebid after partner's negative double.`,
+                        "inferred",
+                    );
+                }
+                return call(
+                    bid,
+                    `Make a natural ${bid} rebid with 12-14 HCP and four or more cards in ${majorFit.suit}.`,
+                );
+            }
         }
         if (points >= 18 && suitLength(hand, openingSuit) >= 6) {
             const game = gameCallFor(openingSuit);
@@ -5321,7 +5817,10 @@ const responderRebid = (
         }
         if (isBalanced(hand) && hasStopper(hand, opponentSuit) &&
             points >= 15 && Number(overcall[0]) <= 3) {
-            const nt = minimumNotrumpBid(overcall, points >= 18 ? 2 : 1);
+            const minimumNotrumpLevel = Number(overcall[0]) === 2
+                ? 3
+                : points >= 18 ? 2 : 1;
+            const nt = minimumNotrumpBid(overcall, minimumNotrumpLevel);
             if (nt !== null) return call(nt, "Show a balanced hand with a stopper after partner's negative double.");
         }
         if (points >= 12 && suitLength(hand, openingSuit) >= 5) {
@@ -5757,6 +6256,30 @@ const responderRebid = (
         );
         const firstSideIsOurs = samePartnership(firstBid.player, player);
         const lastActionIndex = lastAction === undefined ? -1 : auction.lastIndexOf(lastAction);
+        const openerAfterNegativeDoubleFromHistory = (): AuctionDecision => {
+            const negativeDouble = [...auction].reverse().find(
+                (entry) => entry.call === "X" &&
+                    samePartnership(entry.player, player) &&
+                    entry.player !== player,
+            );
+            if (negativeDouble === undefined) {
+                return unsupported("The opener's negative double could not be found in the auction.");
+            }
+            const negativeDoubleIndex = auction.indexOf(negativeDouble);
+            const precedingCalls = auction.slice(0, negativeDoubleIndex);
+            if (negativeDoubleTermsForCall(precedingCalls, negativeDouble) === null) {
+                return unsupported("The partner's double is not a direct negative double after a natural opening.");
+            }
+            const originalOvercall = lastContractBid(precedingCalls);
+            if (originalOvercall === undefined) {
+                return unsupported("The contract that prompted the negative double could not be identified.");
+            }
+            return openerAfterNegativeDouble(
+                hand,
+                firstBid.call,
+                originalOvercall.call,
+            );
+        };
         const finalTrump = suitForCall(latestBid.call);
         const partnerNaturalOvercall = !firstSideIsOurs &&
             ownTakeoutDouble === undefined &&
@@ -5837,37 +6360,12 @@ const responderRebid = (
                 }
                 return call(
                     keycardAnswerWithInterference(hand, trump, lastAction.call),
-                    `Use ${lastAction.call === "X" || lastAction.call === "5C" ? "DOPI" : "DEPO"} to answer RKCB interference.`,
+                    `Use ${lastAction.call === "X" || lastAction.call === "5C" || lastAction.call === "5D"
+                        ? "DOPI"
+                        : "DEPO"} to answer RKCB interference.`,
                 );
             }
         }
-        if (firstSideIsOurs && firstBid.call !== "2C" && Number(firstBid.call[0]) === 2) {
-            const opponentDoubleIndex = auction.findIndex(
-                (entry) => entry.call === "X" && !samePartnership(entry.player, player),
-            );
-            const relay = opponentDoubleIndex < 0
-                ? undefined
-                : auction.find(
-                    (entry, index) => index > opponentDoubleIndex && entry.call === "2NT" &&
-                        samePartnership(entry.player, player),
-                );
-            if (opponentDoubleIndex >= 0 && relay !== undefined) {
-                const relayIndex = auction.indexOf(relay);
-                const forcedThreeClubs = auction.find(
-                    (entry, index) => index > relayIndex && entry.call === "3C" &&
-                        samePartnership(entry.player, player),
-                );
-                if (forcedThreeClubs === undefined && player === firstBid.player &&
-                    latestBid.call === "2NT") {
-                    return call("3C", "Complete the Lebensohl relay after the weak-two opening is doubled.");
-                }
-                if (forcedThreeClubs !== undefined && player === relay.player &&
-                    latestBid.call === "3C") {
-                    return respondAfterLebensohlRelay(hand, "X");
-                }
-            }
-        }
-
         const conventionInterference = resolveConventionInterference(hand, context);
         if (conventionInterference.kind === "matched") return conventionInterference.decision;
 
@@ -5996,12 +6494,7 @@ const responderRebid = (
                             `Pass after already responding to partner's weak-two opening (${priorWeakTwoResponse.call}).`,
                         );
                     }
-                    const opponentBid = [...allBids].reverse().find(
-                        (entry) => !samePartnership(entry.player, player),
-                    );
-                    return opponentBid === undefined
-                        ? unsupported("A negative double requires a prior opposing contract bid.")
-                        : openerAfterNegativeDouble(hand, firstBid.call, opponentBid.call);
+                    return openerAfterNegativeDoubleFromHistory();
                 }
                 return responseToTakeoutDouble(hand, firstBid.call, latestBid.call);
             }
@@ -6196,7 +6689,7 @@ const responderRebid = (
 
             if (ownOpening.player === player) {
                 if (lastOwnAction?.call === "X") {
-                    return openerAfterNegativeDouble(hand, firstBid.call, opponentBid.call);
+                    return openerAfterNegativeDoubleFromHistory();
                 }
                 if (ownBids.length >= 2) {
                     const partnerResponse = ownBids.find(
@@ -6347,6 +6840,25 @@ const suggestNextCallInState = (
             return unsupported(
                 `The public auction implies ${player} has ${range.lowerBound}-${range.upperBound} ${suit}, but this hand has ${length}.`,
             );
+        }
+    }
+    if (context.opening?.player === player) {
+        const negativeDouble = [...context.auction].reverse().find(
+            (entry) => entry.call === "X" && entry.player === partnerOf(player),
+        );
+        if (negativeDouble !== undefined) {
+            const negativeDoubleIndex = context.auction.indexOf(negativeDouble);
+            const precedingCalls = context.auction.slice(0, negativeDoubleIndex);
+            const terms = negativeDoubleTermsForCall(precedingCalls, negativeDouble);
+            const originalOvercall = lastContractBid(precedingCalls);
+            const interveningAction = context.auction.slice(negativeDoubleIndex + 1).find(
+                (entry) => entry.call !== "P" && !samePartnership(entry.player, player),
+            );
+            if (terms !== null && originalOvercall !== undefined && interveningAction !== undefined) {
+                return unsupported(
+                    `The opponents' ${interveningAction.call} interrupted partner's negative double over ${originalOvercall.call}; the handbook does not define an opener continuation here.`,
+                );
+            }
         }
     }
     const auction = context.auction;
@@ -6566,8 +7078,9 @@ const suggestNextCallInState = (
         const candidateCall = candidate.kind === "call" ? candidate.call : undefined;
         if (candidateCall !== undefined && isBid(candidateCall)) {
             const candidateBid: ContractAuctionCall = { player, call: candidateCall };
+            const candidateForce = deriveForceFromCall(state, candidateBid);
             if (deriveInquiryKind(state, candidateBid) !== null ||
-                deriveForceFromCall(state, candidateBid)?.kind === "game") {
+                candidateForce !== null) {
                 return null;
             }
         }

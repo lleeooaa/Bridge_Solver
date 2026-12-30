@@ -38,15 +38,28 @@ cue-bids handled as separate actions.
 
 When an opponent makes a natural suit overcall before responder's first call to a major opening,
 the engine prefers an available natural fit or suit response. A five-card new suit at the two level
-is treated as an inferred, non-forcing free bid with 8+ HCP; natural notrump responses require a
-balanced or semi-balanced hand and a stopper in the overcall suit. Competitive interference does not inherit the
+is treated as an inferred, non-forcing free bid with 8-12 HCP; natural notrump responses require a
+balanced hand and a stopper in the overcall suit. Competitive interference does not inherit the
 uncontested forcing-1NT or 2/1 game-force meanings. Advancer routing uses the full call history,
 including passes; constructive simple raises show 6-10 HCP, while weak jump raises show 0-5 HCP.
 The engine passes over partner's game unless a forcing or slam obligation remains.
 
+After a natural one-level opening and suit overcall, a negative double promises four or more cards
+in at least one unbid major. If both majors are unbid, the promise remains disjunctive rather than
+establishing a fit in either one. Natural suit and notrump responses are considered first. The
+1H-(2S) negative-double exception shows 10+ HCP even though no major remains unbid, and is used
+when no more descriptive natural action is available. In the LW
+negative-double continuations, opener's natural two-level major rebids describe opener's own suit
+(12-14 HCP and four or more cards), not support for a major responder did not name. After a
+two-level overcall, 2NT shows a balanced 13-14 HCP hand with a stopper in the overcalled suit. If
+an opponent bids before opener can continue, the engine reports the sequence as unsupported instead
+of automatically promoting a low-level rebid to game.
+
 Over a 1NT opening, the engine can skip blocked or artificial responses and still choose a natural
 3NT with the system's 10-15 HCP balanced range. Two-level suit calls over 1NT remain Reverse
-Cappelletti; three-level suit calls are treated as natural overcalls.
+Cappelletti; a one-suited 2D call forces a 2H response below 10 HCP. With 10+ HCP, advancer may
+show a five-card major naturally or double without a direct natural suit response. Three-level
+suit calls are treated as natural overcalls.
 
 The shared HCP threshold layer combines the current bidder's HCP with partner's public range to
 guide continued game, slam, or grand-slam exploration. A trump fit is considered established at
